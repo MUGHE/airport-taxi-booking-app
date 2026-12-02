@@ -8,7 +8,7 @@ import { Breadcrumbs } from "@/components/breadcrumbs"
 import { FareEstimator } from "@/components/fare-estimator"
 import { FaqCategorySection } from "@/components/faq-page/faq-category-section"
 import { buttonVariants } from "@/components/ui/button"
-import { getStopPricing } from "@/lib/actions"
+import { getBookingAddOns, getStopPricing } from "@/lib/actions"
 import { AIRPORT_GUIDE_FAQS, CHOOSE_AIRPORT_TIPS, GUIDE_AIRPORTS, PICKUP_STEPS, TRAVEL_TIPS, UK_GUIDE_AIRPORTS, type GuideAirport } from "@/lib/airport-guide"
 import { serializeJsonLd } from "@/lib/json-ld"
 import { airportImageAlt } from "@/lib/airport-images"
@@ -57,7 +57,7 @@ const FAQ_SCHEMA = {
 const linkClass = "font-medium text-primary underline-offset-4 hover:underline"
 
 export default async function AirportGuidePage() {
-  const stopPricing = await getStopPricing()
+  const [stopPricing, addOns] = await Promise.all([getStopPricing(), getBookingAddOns()])
   return (
     <div className="faq-page flex min-h-screen flex-col">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(FAQ_SCHEMA) }} />
@@ -220,7 +220,7 @@ export default async function AirportGuidePage() {
           <aside aria-label="Get a quote">
             <div className="lg:sticky lg:top-24">
               <div className="landing-quote-card overflow-visible! shadow-lg!">
-                <FareEstimator stopPricing={stopPricing} />
+                <FareEstimator stopPricing={stopPricing} addOns={addOns} />
               </div>
             </div>
           </aside>

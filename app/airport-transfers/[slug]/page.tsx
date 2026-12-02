@@ -5,7 +5,7 @@ import { AirportPageStructuredData } from "@/components/airport-page/airport-pag
 import { getPublishedAirportRedirect, readPublicAirportPage, type AirportPageSeo } from "@/lib/destination-pages"
 import { PublicPageServiceError } from "@/components/airport-page/public-page-service-error"
 import { getGoogleRating } from "@/lib/google-rating"
-import { getStopPricing } from "@/lib/actions"
+import { getBookingAddOns, getStopPricing } from "@/lib/actions"
 import { listPublishedAirportDirectory } from "@/lib/airport-directory"
 import { AIRPORT_BRIEF_SEO } from "@/lib/airport-brief-seo"
 
@@ -75,8 +75,8 @@ export default async function AirportPage({ params }: { params: Promise<{ slug: 
   const redirectSlug = await getPublishedAirportRedirect(slug)
   if (redirectSlug === "airport-transfers") permanentRedirect("/airport-transfers")
   if (redirectSlug) permanentRedirect(`/airport-transfers/${redirectSlug}`)
-  const [publishedRead, googleRating, stopPricing] = await Promise.all([readPublicAirportPage(slug), getGoogleRating(), getStopPricing()])
-  if (publishedRead.status === "published" || publishedRead.status === "fallback") return <><AirportPageStructuredData seo={AIRPORT_BRIEF_SEO[slug] ? { ...publishedRead.page.metadata, description: AIRPORT_BRIEF_SEO[slug].description } : publishedRead.page.metadata} /><AirportPageRenderer page={publishedRead.page.presentation} canonicalPath={publishedRead.page.metadata.canonical} googleRating={googleRating} stopPricing={stopPricing} /></>
+  const [publishedRead, googleRating, stopPricing, addOns] = await Promise.all([readPublicAirportPage(slug), getGoogleRating(), getStopPricing(), getBookingAddOns()])
+  if (publishedRead.status === "published" || publishedRead.status === "fallback") return <><AirportPageStructuredData seo={AIRPORT_BRIEF_SEO[slug] ? { ...publishedRead.page.metadata, description: AIRPORT_BRIEF_SEO[slug].description } : publishedRead.page.metadata} /><AirportPageRenderer page={publishedRead.page.presentation} canonicalPath={publishedRead.page.metadata.canonical} googleRating={googleRating} stopPricing={stopPricing} addOns={addOns} /></>
 
   if (publishedRead.status === "unavailable") return <PublicPageServiceError retryHref={`/airport-transfers/${slug}`} />
 

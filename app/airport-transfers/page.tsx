@@ -7,7 +7,7 @@ import { AirportGrid } from "@/components/airport-transfers/airport-grid"
 import { ServiceStrip } from "@/components/airport-transfers/service-strip"
 import { FleetGuidance } from "@/components/airport-transfers/fleet-guidance"
 import { AirportTransferFaq } from "@/components/airport-transfers/faq"
-import { getStopPricing } from "@/lib/actions"
+import { getBookingAddOns, getStopPricing } from "@/lib/actions"
 import { listPublishedAirportDirectory } from "@/lib/airport-directory"
 import { getGoogleRating } from "@/lib/google-rating"
 
@@ -19,13 +19,13 @@ export const metadata: Metadata = {
 }
 
 export default async function AirportTransfersHubPage() {
-  const [stopPricing, airports, googleRating] = await Promise.all([getStopPricing(), listPublishedAirportDirectory(), getGoogleRating()])
+  const [stopPricing, airports, googleRating, addOns] = await Promise.all([getStopPricing(), listPublishedAirportDirectory(), getGoogleRating(), getBookingAddOns()])
 
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
       <main className="flex-1">
-        <AirportTransfersHero stopPricing={stopPricing} googleRating={googleRating} />
+        <AirportTransfersHero stopPricing={stopPricing} addOns={addOns} googleRating={googleRating} />
         <AirportGrid airports={airports} />
         <ServiceStrip />
         <FleetGuidance />

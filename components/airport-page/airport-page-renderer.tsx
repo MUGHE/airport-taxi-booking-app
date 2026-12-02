@@ -48,7 +48,7 @@ import { GOOGLE_REVIEW_PLACE_ID } from "@/lib/company"
 import { AIRPORT_IMAGES } from "@/lib/airport-images"
 import { CALL_NUMBER, WHATSAPP_LINK } from "@/lib/contact"
 import type { GoogleRating } from "@/lib/google-rating"
-import type { StopPricing } from "@/lib/types"
+import type { BookingAddOn, StopPricing } from "@/lib/types"
 import type { AirportPageContentSection, AirportPagePresentation } from "@/lib/airport-page-data"
 import type { RichTextBlock, TiptapDocument, TiptapNode } from "@/lib/destination-content"
 
@@ -374,11 +374,11 @@ function whyBookCards(page: AirportPagePresentation) {
   return airportCopy(page).benefitCards ?? DEFAULT_BENEFIT_CARDS
 }
 
-function AirportHeroQuote({ page, stopPricing }: { page: AirportPagePresentation; stopPricing?: StopPricing }) {
+function AirportHeroQuote({ page, stopPricing, addOns }: { page: AirportPagePresentation; stopPricing?: StopPricing; addOns?: BookingAddOn[] }) {
   return (
     <div className="airport-quote-wrap">
       {page.bookingAvailable !== false && <h2 className="airport-quote-title">Instant {page.shortName} Taxi Quote</h2>}
-      <AirportQuoteActions page={page} stopPricing={stopPricing} />
+      <AirportQuoteActions page={page} stopPricing={stopPricing} addOns={addOns} />
     </div>
   )
 }
@@ -802,7 +802,7 @@ const TRAVEL_INFO_ORDER = 45
 const DRIVERS_ORDER = 55
 const DEFAULT_ORDER = 60
 
-export function AirportPageRenderer({ page, canonicalPath, showFooter = true, googleRating, stopPricing }: { page: AirportPagePresentation; canonicalPath?: string; showFooter?: boolean; googleRating?: GoogleRating | null; stopPricing?: StopPricing }) {
+export function AirportPageRenderer({ page, canonicalPath, showFooter = true, googleRating, stopPricing, addOns }: { page: AirportPagePresentation; canonicalPath?: string; showFooter?: boolean; googleRating?: GoogleRating | null; stopPricing?: StopPricing; addOns?: BookingAddOn[] }) {
   const copy = airportCopy(page)
   const hidden = new Set(copy.hiddenSections ?? [])
   // A brief that hides the CMS Ferry & cruise text still shows CMS port cards, which replace the brief's own ports.
@@ -838,12 +838,12 @@ export function AirportPageRenderer({ page, canonicalPath, showFooter = true, go
             <div className="airport-hero-shade" />
             <div className="airport-container airport-hero-content">
               <AirportHeroCopy page={page} canonicalPath={canonicalPath} googleRating={googleRating} />
-              <AirportHeroQuote page={page} stopPricing={stopPricing} />
+              <AirportHeroQuote page={page} stopPricing={stopPricing} addOns={addOns} />
             </div>
             <div className="airport-trust-rail"><div className="airport-container airport-trust-grid">{trustItems.map(({ icon: TrustIcon, title, text }) => <div key={title}><TrustIcon aria-hidden="true" /><span><strong>{title}</strong><small>{text}</small></span></div>)}</div></div>
           </section>
         ) : (
-          <section className="airport-hero airport-hero-fallback"><div className="airport-container airport-hero-content"><AirportHeroCopy page={page} canonicalPath={canonicalPath} googleRating={googleRating} /><AirportHeroQuote page={page} stopPricing={stopPricing} /></div></section>
+          <section className="airport-hero airport-hero-fallback"><div className="airport-container airport-hero-content"><AirportHeroCopy page={page} canonicalPath={canonicalPath} googleRating={googleRating} /><AirportHeroQuote page={page} stopPricing={stopPricing} addOns={addOns} /></div></section>
         )}
 
         {blocks.map(([, block]) => block)}

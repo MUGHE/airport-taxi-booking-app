@@ -11,7 +11,7 @@ import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from "@/co
 import { Button } from "@/components/ui/button"
 import { AIRPORT_IMAGES, airportImageAlt } from "@/lib/airport-images"
 import type { PlacePagePresentation } from "@/lib/place-page-data"
-import type { StopPricing } from "@/lib/types"
+import type { BookingAddOn, StopPricing } from "@/lib/types"
 import { PlaceQuoteForm } from "@/components/place-page/place-quote-form"
 import { PlacePageAnalytics } from "@/components/place-page/place-page-analytics"
 import { PlaceStorySection } from "@/components/place-page/place-story-section"
@@ -21,7 +21,7 @@ function Blocks({ blocks }: { blocks: { text: string; type: string; href?: strin
   return <div className="space-y-3 text-muted-foreground">{blocks.map((block, index) => block.type === "link" && block.href ? <Link key={index} className="block font-semibold text-primary underline" href={block.href}>{block.label || block.text}</Link> : <p key={index} className={block.type === "bold" ? "font-semibold text-foreground" : "leading-7"}>{block.text}</p>)}</div>
 }
 
-export function PlacePageRenderer({ page, canonicalPath, showFooter = true, analyticsEnabled = true, fallback = false, stopPricing }: { page: PlacePagePresentation; canonicalPath?: string; showFooter?: boolean; analyticsEnabled?: boolean; fallback?: boolean; stopPricing?: StopPricing }) {
+export function PlacePageRenderer({ page, canonicalPath, showFooter = true, analyticsEnabled = true, fallback = false, stopPricing, addOns }: { page: PlacePagePresentation; canonicalPath?: string; showFooter?: boolean; analyticsEnabled?: boolean; fallback?: boolean; stopPricing?: StopPricing; addOns?: BookingAddOn[] }) {
   const visibleSections = page.sections.filter((section) => section.visible)
   return <div className="airport-page flex min-h-screen flex-col">{analyticsEnabled && <PlacePageAnalytics sourcePlaceId={page.sourcePlaceId} sourcePlaceSlug={page.sourcePlaceSlug} fallback={fallback} />}<SiteHeader /><main className="flex-1">
     <section className={`airport-hero ${page.heroImage ? "place-hero-with-image" : "airport-hero-fallback"}`}>
@@ -34,7 +34,7 @@ export function PlacePageRenderer({ page, canonicalPath, showFooter = true, anal
           <HeroOfferBox />
         </div>
         <div className="airport-quote-wrap place-hero-quote">
-          <PlaceQuoteForm sourcePlaceId={page.sourcePlaceId} sourcePlaceSlug={page.sourcePlaceSlug} analyticsEnabled={analyticsEnabled} stopPricing={stopPricing} />
+          <PlaceQuoteForm sourcePlaceId={page.sourcePlaceId} sourcePlaceSlug={page.sourcePlaceSlug} analyticsEnabled={analyticsEnabled} stopPricing={stopPricing} addOns={addOns} />
         </div>
       </div>
     </section>

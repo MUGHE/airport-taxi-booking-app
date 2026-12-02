@@ -1,11 +1,11 @@
 import Image from "next/image"
 import { BadgePercent, Star } from "lucide-react"
 import { FareEstimator } from "@/components/fare-estimator"
-import { getSitePromotion, getStopPricing } from "@/lib/actions"
+import { getBookingAddOns, getSitePromotion, getStopPricing } from "@/lib/actions"
 import { getGoogleRating } from "@/lib/google-rating"
 
 export async function Hero() {
-  const [promotion, stopPricing, googleRating] = await Promise.all([getSitePromotion(), getStopPricing(), getGoogleRating()])
+  const [promotion, stopPricing, googleRating, addOns] = await Promise.all([getSitePromotion(), getStopPricing(), getGoogleRating(), getBookingAddOns()])
   return (
     <section className="landing-hero">
       <div className="landing-hero-image absolute inset-0" style={{ position: "absolute" }}>
@@ -72,7 +72,7 @@ export async function Hero() {
         </div>
 
         <div className="landing-quote-wrap">
-          <div className="landing-quote-card"><FareEstimator stopPricing={stopPricing} /></div>
+          <div className="landing-quote-card"><FareEstimator stopPricing={stopPricing} addOns={addOns} /></div>
         </div>
       </div>
     </section>

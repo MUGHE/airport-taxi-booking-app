@@ -7,7 +7,7 @@ import { FareEstimator } from "@/components/fare-estimator"
 import { FaqCategoryNav } from "@/components/faq-page/faq-category-nav"
 import { FaqCategorySection } from "@/components/faq-page/faq-category-section"
 import { SupportCard } from "@/components/faq-page/support-card"
-import { getStopPricing } from "@/lib/actions"
+import { getBookingAddOns, getStopPricing } from "@/lib/actions"
 import { FAQ_PAGE_CATEGORIES } from "@/lib/faqs"
 import { serializeJsonLd } from "@/lib/json-ld"
 import { HeroOfferBox } from "@/components/hero-offer-box"
@@ -50,7 +50,7 @@ const FAQ_SCHEMA = {
 }
 
 export default async function FaqsPage() {
-  const stopPricing = await getStopPricing()
+  const [stopPricing, addOns] = await Promise.all([getStopPricing(), getBookingAddOns()])
   return (
     <div className="faq-page flex min-h-screen flex-col">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(FAQ_SCHEMA) }} />
@@ -95,7 +95,7 @@ export default async function FaqsPage() {
           <aside aria-label="Get a quote">
             <div className="lg:sticky lg:top-24">
               <div className="landing-quote-card overflow-visible! shadow-lg!">
-                <FareEstimator stopPricing={stopPricing} />
+                <FareEstimator stopPricing={stopPricing} addOns={addOns} />
               </div>
             </div>
           </aside>

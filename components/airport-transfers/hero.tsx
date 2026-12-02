@@ -5,11 +5,11 @@ import { FareEstimator } from "@/components/fare-estimator"
 import { Breadcrumbs } from "@/components/breadcrumbs"
 import type { GoogleRating } from "@/lib/google-rating"
 import { HeroOfferBox } from "@/components/hero-offer-box"
-import type { StopPricing } from "@/lib/types"
+import type { BookingAddOn, StopPricing } from "@/lib/types"
 
 // Same layout and styles as the homepage hero (landing-hero-*), so every hero on the site matches:
 // copy on the left, the booking form on the right, and the form first on phones.
-export function AirportTransfersHero({ stopPricing, googleRating }: { stopPricing: StopPricing; googleRating?: GoogleRating | null }) {
+export function AirportTransfersHero({ stopPricing, addOns, googleRating }: { stopPricing: StopPricing; addOns?: BookingAddOn[]; googleRating?: GoogleRating | null }) {
   return (
     <div className="landing-page">
       <section className="landing-hero">
@@ -67,7 +67,7 @@ export function AirportTransfersHero({ stopPricing, googleRating }: { stopPricin
           </div>
 
           <div className="landing-quote-wrap">
-            <div className="landing-quote-card"><FareEstimator stopPricing={stopPricing} /></div>
+            <div className="landing-quote-card"><FareEstimator stopPricing={stopPricing} addOns={addOns} /></div>
           </div>
         </div>
       </section>

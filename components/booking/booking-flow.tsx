@@ -17,6 +17,8 @@ import { createBooking, createReturnBooking, getDistanceQuote, getSignedInCustom
 import { DestinationPicker, type PlaceSelection } from "@/components/destination-picker"
 import { RouteCard } from "@/components/route-search"
 import { TripMap } from "@/components/trip-map"
+import { AddOnTooltip } from "@/components/booking/add-on-tooltip"
+import { addOnDescription } from "@/lib/add-on-descriptions"
 import type { BookingAddOn, CongestionZone, Customer, PaymentMethod, PromoDiscountType, ReturnTripDiscount, SitePromotion, StopPricing, VehicleClass } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { formatDate, localDate, minPickupTimeToday, TIME_SLOTS } from "@/lib/datetime"
@@ -92,7 +94,8 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
   const [flightNumber, setFlightNumber] = useState("")
   const [passengers, setPassengers] = useState(1)
   const [bags, setBags] = useState(1)
-  const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>([])
+  // Add-ons picked on a quote form arrive as ?addOns=id1,id2; ids no longer offered are dropped.
+  const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>(() => (params.get("addOns") || "").split(",").filter((id) => addOns.some((addOn) => addOn.id === id)))
   // A signed-in customer books under their account details (the server enforces the same).
   const [customer, setCustomer] = useState<Customer | null>(initialCustomer)
   const [customerName, setCustomerName] = useState(initialCustomer?.name ?? "")
@@ -647,14 +650,17 @@ function DetailsStep(props: any) { return <div><Heading title="Passenger details
               const checked = props.selectedAddOnIds.includes(addOn.id)
               // Same selectable-card language as the payment method picker below (border-primary +
               // ring + tint when picked) instead of a bare, unstyled native checkbox.
-              return <label key={addOn.id} className={cn("flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3.5 text-sm", checked ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border bg-card")}>
+              const description = addOnDescription(addOn.name)
+              const tooltipId = `add-on-tip-${addOn.id}`
+              // Hover (desktop) / tap (touch) shows the add-on's detail in a floating tooltip.
+              return <AddOnTooltip key={addOn.id} id={tooltipId} content={description}><label className={cn("flex h-full cursor-pointer items-center justify-between gap-3 rounded-xl border p-3.5 text-sm", checked ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border bg-card")}>
                 <span className="flex items-center gap-3">
-                  <input type="checkbox" className="sr-only" checked={checked} onChange={() => props.setSelectedAddOnIds(checked ? props.selectedAddOnIds.filter((id: string) => id !== addOn.id) : [...props.selectedAddOnIds, addOn.id])} />
+                  <input type="checkbox" className="sr-only" aria-describedby={description ? tooltipId : undefined} checked={checked} onChange={() => props.setSelectedAddOnIds(checked ? props.selectedAddOnIds.filter((id: string) => id !== addOn.id) : [...props.selectedAddOnIds, addOn.id])} />
                   <span className={cn("flex size-5 shrink-0 items-center justify-center rounded-[4px] border", checked ? "border-primary bg-primary text-primary-foreground" : "border-border text-transparent")}><Check className="size-3.5" strokeWidth={3} /></span>
                   <span className="font-medium">{addOn.name}</span>
                 </span>
                 <span className={cn("font-medium", checked && "text-primary")}>{addOn.price === 0 ? "Free" : formatCurrency(addOn.price)}</span>
-              </label>
+              </label></AddOnTooltip>
             })}</div></div><div className="sm:col-span-2"><Field label="Notes for your driver (optional)"><Textarea value={props.notes} onChange={(e) => props.setNotes(e.target.value)} rows={3} /></Field></div></div><ReturnTripOption {...props} /></div> }
 function ReturnTripOption(props: any) {
   const [returnDateOpen, setReturnDateOpen] = useState(false)

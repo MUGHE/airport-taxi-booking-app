@@ -12,7 +12,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { TimePicker } from "@/components/ui/time-picker"
 import { formatCurrency } from "@/lib/fleet"
 import { formatDate, localDate, minPickupTimeToday, TIME_SLOTS } from "@/lib/datetime"
-import type { StopPricing } from "@/lib/types"
+import type { BookingAddOn, StopPricing } from "@/lib/types"
+import { JourneyAddOns } from "@/components/booking/journey-add-ons"
 import { toast } from "sonner"
 import { clearQuoteDraft, readQuoteDraft, saveQuoteDraft } from "@/lib/quote-draft"
 
@@ -27,6 +28,7 @@ const MAX_STOPS = 3
 
 export function FareEstimator({
   stopPricing = NO_STOP_PRICING,
+  addOns = [],
   layout = "card",
   defaultDropoff,
   onContinue,
@@ -34,6 +36,8 @@ export function FareEstimator({
   persist = true,
 }: {
   stopPricing?: StopPricing
+  /** Active booking add-ons, offered as "Journey Add-ons" and carried to /book pre-selected. */
+  addOns?: BookingAddOn[]
   layout?: "card" | "hub"
   /** Prefills the To field, e.g. the airport on an airport page. */
   defaultDropoff?: PlaceSelection
@@ -48,6 +52,7 @@ export function FareEstimator({
   const [pickup, setPickup] = useState<PlaceSelection | null>(null)
   const [dropoff, setDropoff] = useState<PlaceSelection | null>(defaultDropoff ?? null)
   const [stops, setStops] = useState<PlaceSelection[]>([])
+  const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>([])
   const [pickupDate, setPickupDate] = useState("")
   const [pickupTime, setPickupTime] = useState("")
   const [dateOpen, setDateOpen] = useState(false)
@@ -57,7 +62,7 @@ export function FareEstimator({
   // 15-minute grid — not an arbitrary slot further out.
   const minTimeToday = minPickupTimeToday()
   const availableTimes = isToday ? TIME_SLOTS.filter((t) => t >= minTimeToday) : TIME_SLOTS
-  const hasInput = Boolean(pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime)
+  const hasInput = Boolean(pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime || selectedAddOnIds.length)
 
   // Read after mount, not in the useState initialisers: sessionStorage doesn't exist on the
   // server, and reading it during render would make the first client render differ from the HTML.
@@ -83,6 +88,7 @@ export function FareEstimator({
     setStops([])
     setPickupDate("")
     setPickupTime("")
+    setSelectedAddOnIds([])
     clearQuoteDraft()
   }
 
@@ -125,6 +131,7 @@ export function FareEstimator({
       dropoffAddress: dropoff.address, dropoffLat: String(dropoff.lat), dropoffLng: String(dropoff.lng), dropoffPlaceId: dropoff.placeId,
       pickupDate, pickupTime,
       ...(validStops.length > 0 ? { stops: JSON.stringify(validStops) } : {}),
+      ...(selectedAddOnIds.length > 0 ? { addOns: selectedAddOnIds.join(",") } : {}),
       ...extraParams,
     })
     if (persist) saveQuoteDraft({ pickup, dropoff, stops: validStops, pickupDate, pickupTime })
@@ -190,6 +197,7 @@ export function FareEstimator({
         </div>}
         {stops.length < MAX_STOPS && <Button type="button" variant="outline" size="sm" onClick={addStop}><MapPinPlus className="size-4" />Add a stop{stopPricing.pricePerStop > 0 && ` (${formatCurrency(stopPricing.pricePerStop)} each)`}</Button>}
       </div>
+      <JourneyAddOns addOns={addOns} selectedIds={selectedAddOnIds} onChange={setSelectedAddOnIds} />
       <Button className="mt-5 w-full bg-[#075fbd] font-bold text-white shadow-lg shadow-[#075fbd]/25 hover:bg-[#054d99]" size="lg" onClick={continueToBooking}>Get My Fixed Price <ArrowRight className="size-4" /></Button>
       {persist && hasInput && (
         <div className="mt-2 text-center">
