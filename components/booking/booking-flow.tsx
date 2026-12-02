@@ -92,8 +92,9 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
   const [returnPickup, setReturnPickup] = useState<PlaceSelection | null>(null)
   const [returnDropoff, setReturnDropoff] = useState<PlaceSelection | null>(null)
   const [flightNumber, setFlightNumber] = useState("")
-  const [passengers, setPassengers] = useState(1)
-  const [bags, setBags] = useState(1)
+  // A quote form can prefill party size and luggage (?passengers=&bags=); out-of-range values fall back.
+  const [passengers, setPassengers] = useState(() => { const n = Number(params.get("passengers")); return Number.isInteger(n) && n >= 1 && n <= 16 ? n : 1 })
+  const [bags, setBags] = useState(() => { const n = Number(params.get("bags")); return params.get("bags") != null && Number.isInteger(n) && n >= 0 && n <= 40 ? n : 1 })
   // Add-ons picked on a quote form arrive as ?addOns=id1,id2; ids no longer offered are dropped.
   const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>(() => (params.get("addOns") || "").split(",").filter((id) => addOns.some((addOn) => addOn.id === id)))
   // A signed-in customer books under their account details (the server enforces the same).
@@ -115,7 +116,7 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
     }).catch(() => {})
     return () => { cancelled = true }
   }, [initialCustomer])
-  const [notes, setNotes] = useState("")
+  const [notes, setNotes] = useState(() => (params.get("notes") || "").slice(0, 500))
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("card")
   const [distanceMiles, setDistanceMiles] = useState<number | null>(null)
   const [durationMinutes, setDurationMinutes] = useState<number | null>(null)
@@ -138,6 +139,17 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
   useEffect(() => {
     if (vehicle && bags > maxBags(vehicle, passengers)) setBags(maxBags(vehicle, passengers))
   }, [bags, passengers, vehicle])
+  // A party size prefilled from a quote form must fit the chosen vehicle (the Details step's
+  // passenger picker only lists that vehicle's seats).
+  useEffect(() => {
+    if (vehicle && passengers > seatCount(vehicle)) setPassengers(seatCount(vehicle))
+  }, [passengers, vehicle])
+  // The vehicle step offers only vehicles that fit the party and its boot luggage; if none
+  // fits (e.g. a very large group), the whole fleet is shown rather than an empty list.
+  const fittingVehicles = useMemo(() => {
+    const fit = vehicles.filter((v) => seatCount(v) >= passengers && maxBags(v, passengers) >= bags)
+    return fit.length ? fit : vehicles
+  }, [vehicles, passengers, bags])
 
   useEffect(() => {
     if (pickupDate && pickupDate < today) setPickupDate(today)
@@ -269,7 +281,7 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
 
   return <><div className="grid gap-8 pb-24 lg:grid-cols-[1fr_340px] lg:pb-0"><div className="min-w-0">{promotion.active && <PromotionBanner percent={promotion.discountPercent} />}<MobileStepHeader step={step} onBack={() => setStep((value) => Math.max(value - 1, 0))} /><div className="hidden sm:block"><Stepper step={step} onSelect={(index) => { if (!isPending) setStep(index) }} /></div><div className="mt-8">
     {step === 0 && <TripStep pickup={pickup} setPickup={setPickup} dropoff={dropoff} setDropoff={setDropoff} pickupDate={pickupDate} setPickupDate={setPickupDate} pickupTime={pickupTime} setPickupTime={setPickupTime} today={today} stops={stops} setStops={setStops} stopPricing={stopPricing} />}
-    {step === 1 && <VehicleStep vehicleId={vehicleId} setVehicleId={setVehicleId} distanceMiles={distanceMiles} durationMinutes={durationMinutes} vehicles={vehicles} loading={distanceLoading} promotion={promotion} congestionCharge={congestionCharge} />}
+    {step === 1 && <VehicleStep vehicleId={vehicleId} setVehicleId={setVehicleId} distanceMiles={distanceMiles} durationMinutes={durationMinutes} vehicles={fittingVehicles} loading={distanceLoading} promotion={promotion} congestionCharge={congestionCharge} />}
     {step === 2 && <DetailsStep {...{ customer, customerName, setCustomerName, email, setEmail, phone, setPhone, passengers, setPassengers, bags, setBags, notes, setNotes, flightNumber, setFlightNumber, addOns, selectedAddOnIds, setSelectedAddOnIds, pickup, dropoff, pickupDate, pickupTime, today, wantsReturn, setWantsReturn, returnDate, setReturnDate, returnTime, setReturnTime, returnDiscount, returnAddressSame, setReturnAddressSame, returnPickup, setReturnPickup, returnDropoff, setReturnDropoff, vehicleFare, returnFare: returnFareEstimate, returnFareFull }} maxCapacity={vehicle ? seatCount(vehicle) : 6} maxLuggage={vehicle ? maxBags(vehicle, passengers) : 0} />}
     {step === 3 && <ReviewStep pickup={pickup?.address || ""} dropoff={dropoff?.address || ""} stops={stops} stopsTotal={stopsTotal} vehicle={vehicle?.name || ""} pickupDate={pickupDate} pickupTime={pickupTime} flightNumber={flightNumber} passengers={passengers} bags={bags} customerName={customerName} email={email} phone={phone} notes={notes} addOns={addOns.filter((addOn) => selectedAddOnIds.includes(addOn.id))} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} wantsReturn={wantsReturn} returnDate={returnDate} returnTime={returnTime} returnFare={returnFareEstimate} returnDiscount={returnDiscount} returnPickupAddress={effectiveReturnPickup?.address || ""} returnDropoffAddress={effectiveReturnDropoff?.address || ""} />}
   </div><div className="mt-8 hidden justify-between gap-3 sm:flex"><Button variant="ghost" onClick={() => setStep((value) => Math.max(value - 1, 0))} disabled={step === 0 || isPending}><ArrowLeft className="size-4" />Back</Button>{step < 3 ? <Button onClick={next}>Continue<ArrowRight className="size-4" /></Button> : <Button onClick={submit} disabled={isPending}>{isPending && <Loader2 className="size-4 animate-spin" />}Confirm booking</Button>}</div></div>

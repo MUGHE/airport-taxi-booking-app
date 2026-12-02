@@ -14,6 +14,7 @@ import { formatCurrency } from "@/lib/fleet"
 import { formatDate, localDate, minPickupTimeToday, TIME_SLOTS } from "@/lib/datetime"
 import type { BookingAddOn, StopPricing } from "@/lib/types"
 import { JourneyAddOns } from "@/components/booking/journey-add-ons"
+import { QuotePartyFields, bootItems, luggageSummary, luggageTotal, type LuggageCounts } from "@/components/quote-party-fields"
 import { toast } from "sonner"
 import { clearQuoteDraft, readQuoteDraft, saveQuoteDraft } from "@/lib/quote-draft"
 
@@ -53,6 +54,8 @@ export function FareEstimator({
   const [dropoff, setDropoff] = useState<PlaceSelection | null>(defaultDropoff ?? null)
   const [stops, setStops] = useState<PlaceSelection[]>([])
   const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>([])
+  const [passengers, setPassengers] = useState(1)
+  const [luggage, setLuggage] = useState<LuggageCounts>({})
   const [pickupDate, setPickupDate] = useState("")
   const [pickupTime, setPickupTime] = useState("")
   const [dateOpen, setDateOpen] = useState(false)
@@ -62,7 +65,7 @@ export function FareEstimator({
   // 15-minute grid — not an arbitrary slot further out.
   const minTimeToday = minPickupTimeToday()
   const availableTimes = isToday ? TIME_SLOTS.filter((t) => t >= minTimeToday) : TIME_SLOTS
-  const hasInput = Boolean(pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime || selectedAddOnIds.length)
+  const hasInput = Boolean(pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime || selectedAddOnIds.length || passengers !== 1 || luggageTotal(luggage))
 
   // Read after mount, not in the useState initialisers: sessionStorage doesn't exist on the
   // server, and reading it during render would make the first client render differ from the HTML.
@@ -89,6 +92,8 @@ export function FareEstimator({
     setPickupDate("")
     setPickupTime("")
     setSelectedAddOnIds([])
+    setPassengers(1)
+    setLuggage({})
     clearQuoteDraft()
   }
 
@@ -132,6 +137,10 @@ export function FareEstimator({
       pickupDate, pickupTime,
       ...(validStops.length > 0 ? { stops: JSON.stringify(validStops) } : {}),
       ...(selectedAddOnIds.length > 0 ? { addOns: selectedAddOnIds.join(",") } : {}),
+      // Party size and luggage prefill the booking's Details step; the luggage breakdown (incl.
+      // wheelchair / pushchair) goes to the driver notes since bookings only store a bag count.
+      passengers: String(passengers),
+      ...(luggageTotal(luggage) > 0 ? { bags: String(bootItems(luggage)), notes: `Luggage: ${luggageSummary(luggage)}` } : {}),
       ...extraParams,
     })
     if (persist) saveQuoteDraft({ pickup, dropoff, stops: validStops, pickupDate, pickupTime })
@@ -156,6 +165,18 @@ export function FareEstimator({
         <LocationField label="From" placeholder="Airport, address or postcode" value={pickup?.address} onSelect={setPickup} onClear={() => setPickup(null)} />
         <div className="hidden pb-2.5 items-center text-muted-foreground @min-[480px]:flex"><ArrowRightLeft className="size-4" /></div>
         <LocationField label="To" placeholder="Airport, address or postcode" value={dropoff?.address} onSelect={setDropoff} onClear={() => setDropoff(null)} />
+      </div>
+      <div className="mt-4 hidden sm:block">
+        {stops.length > 0 && <div className="mb-2 space-y-2">
+          {stops.map((stop, index) => (
+            <div key={index} className="flex items-center gap-2">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-medium text-muted-foreground">{index + 1}</span>
+              <div className="min-w-0 flex-1"><DestinationPicker defaultValue={stop.address} placeholder={`Stop ${index + 1} address`} onSelect={(place) => updateStop(index, place)} onClear={() => updateStop(index, { placeId: "", address: "", lat: NaN, lng: NaN })} /></div>
+              <Button type="button" variant="ghost" size="icon-sm" onClick={() => removeStop(index)} aria-label={`Remove stop ${index + 1}`}><X className="size-4" /></Button>
+            </div>
+          ))}
+        </div>}
+        {stops.length < MAX_STOPS && <Button type="button" variant="outline" size="sm" onClick={addStop}><MapPinPlus className="size-4" />Add a stop{stopPricing.pricePerStop > 0 && ` (${formatCurrency(stopPricing.pricePerStop)} each)`}</Button>}
       </div>
       <div
         className={`mt-4 grid grid-cols-2 gap-3 sm:gap-4 ${
@@ -185,18 +206,7 @@ export function FareEstimator({
           <TimePicker value={pickupTime} onChange={handleTimeChange} times={availableTimes} />
         </div>
       </div>
-      <div className="mt-4 hidden sm:block">
-        {stops.length > 0 && <div className="mb-2 space-y-2">
-          {stops.map((stop, index) => (
-            <div key={index} className="flex items-center gap-2">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-medium text-muted-foreground">{index + 1}</span>
-              <div className="min-w-0 flex-1"><DestinationPicker defaultValue={stop.address} placeholder={`Stop ${index + 1} address`} onSelect={(place) => updateStop(index, place)} onClear={() => updateStop(index, { placeId: "", address: "", lat: NaN, lng: NaN })} /></div>
-              <Button type="button" variant="ghost" size="icon-sm" onClick={() => removeStop(index)} aria-label={`Remove stop ${index + 1}`}><X className="size-4" /></Button>
-            </div>
-          ))}
-        </div>}
-        {stops.length < MAX_STOPS && <Button type="button" variant="outline" size="sm" onClick={addStop}><MapPinPlus className="size-4" />Add a stop{stopPricing.pricePerStop > 0 && ` (${formatCurrency(stopPricing.pricePerStop)} each)`}</Button>}
-      </div>
+      <QuotePartyFields passengers={passengers} onPassengersChange={setPassengers} luggage={luggage} onLuggageChange={setLuggage} />
       <JourneyAddOns addOns={addOns} selectedIds={selectedAddOnIds} onChange={setSelectedAddOnIds} />
       <Button className="mt-5 w-full bg-[#075fbd] font-bold text-white shadow-lg shadow-[#075fbd]/25 hover:bg-[#054d99]" size="lg" onClick={continueToBooking}>Get My Fixed Price <ArrowRight className="size-4" /></Button>
       {persist && hasInput && (
