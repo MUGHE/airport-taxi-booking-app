@@ -60,13 +60,20 @@ export function FareEstimator({
   const [pickupDate, setPickupDate] = useState("")
   const [pickupTime, setPickupTime] = useState("")
   const [dateOpen, setDateOpen] = useState(false)
+  const [returnDate, setReturnDate] = useState("")
+  const [returnTime, setReturnTime] = useState("")
+  const [returnDateOpen, setReturnDateOpen] = useState(false)
   const today = localDate(new Date())
   const isToday = pickupDate === today
   // For a same-day pickup, the earliest selectable slot is "now" rounded up to the
   // 15-minute grid — not an arbitrary slot further out.
   const minTimeToday = minPickupTimeToday()
   const availableTimes = isToday ? TIME_SLOTS.filter((t) => t >= minTimeToday) : TIME_SLOTS
-  const hasInput = Boolean(pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime || selectedAddOnIds.length || passengers !== 1 || luggageTotal(luggage))
+  // The return can't be before the outbound pickup, nor in the past.
+  const minReturnDate = pickupDate && pickupDate > today ? pickupDate : today
+  const returnTimes = TIME_SLOTS.filter((t) =>
+    (returnDate !== today || t >= minTimeToday) && (returnDate !== pickupDate || !pickupTime || t > pickupTime))
+  const hasInput = Boolean(returnTrip || pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime || selectedAddOnIds.length || passengers !== 1 || luggageTotal(luggage))
 
   // Read after mount, not in the useState initialisers: sessionStorage doesn't exist on the
   // server, and reading it during render would make the first client render differ from the HTML.
@@ -96,6 +103,8 @@ export function FareEstimator({
     setPassengers(1)
     setLuggage({})
     setReturnTrip(false)
+    setReturnDate("")
+    setReturnTime("")
     clearQuoteDraft()
   }
 
@@ -103,6 +112,12 @@ export function FareEstimator({
   useEffect(() => {
     if (pickupDate && pickupDate < today) setPickupDate(today)
   }, [pickupDate, today])
+
+  // Moving the outbound later can leave the return before it: clear what no longer fits.
+  useEffect(() => {
+    if (returnDate && returnDate < minReturnDate) { setReturnDate(""); setReturnTime("") }
+    else if (returnTime && !returnTimes.includes(returnTime)) setReturnTime("")
+  }, [returnDate, returnTime, minReturnDate, returnTimes])
 
   // If a time was picked before the date (so it wasn't yet checked against the lead-time
   // floor), re-validate it once the date lands on today — otherwise a too-soon time can stay
@@ -132,6 +147,10 @@ export function FareEstimator({
       toast.error("Add your route, date, and pickup time to see your fixed price.")
       return
     }
+    if (returnTrip && (!returnDate || !returnTime)) {
+      toast.error("Choose a date and time for your return trip.")
+      return
+    }
     const validStops = stops.filter((s) => s.address && Number.isFinite(s.lat) && Number.isFinite(s.lng))
     const params = new URLSearchParams({
       pickupAddress: pickup.address, pickupLat: String(pickup.lat), pickupLng: String(pickup.lng), pickupPlaceId: pickup.placeId,
@@ -143,7 +162,7 @@ export function FareEstimator({
       // wheelchair / pushchair) goes to the driver notes since bookings only store a bag count.
       passengers: String(passengers),
       // Opens /book with "Book a return trip" already ticked; the return date/time is picked there.
-      ...(returnTrip ? { returnTrip: "1" } : {}),
+      ...(returnTrip ? { returnTrip: "1", returnDate, returnTime } : {}),
       ...(luggageTotal(luggage) > 0 ? { bags: String(bootItems(luggage)), notes: `Luggage: ${luggageSummary(luggage)}` } : {}),
       ...extraParams,
     })
@@ -230,6 +249,32 @@ export function FareEstimator({
           <TimePicker value={pickupTime} onChange={handleTimeChange} times={availableTimes} />
         </div>
       </div>
+      {returnTrip && (
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4">
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium text-muted-foreground">Return Pickup Date</Label>
+            <Popover open={returnDateOpen} onOpenChange={setReturnDateOpen}>
+              <PopoverTrigger render={<Button variant="outline" className="w-full justify-start gap-2 font-normal" onPointerEnter={() => void loadCalendar()} onFocus={() => void loadCalendar()} />}>
+                <CalendarIcon className="size-4 text-muted-foreground" />
+                {returnDate ? formatDate(returnDate) : "Select date"}
+              </PopoverTrigger>
+              <PopoverContent align="start">
+                <Calendar
+                  mode="single"
+                  required
+                  selected={returnDate ? new Date(`${returnDate}T00:00:00`) : undefined}
+                  onSelect={(date) => { if (!date) return; setReturnDate(localDate(date)); setReturnDateOpen(false) }}
+                  disabled={{ before: new Date(`${minReturnDate}T00:00:00`) }}
+                />
+              </PopoverContent>
+            </Popover>
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium text-muted-foreground">Return Pickup Time</Label>
+            <TimePicker value={returnTime} onChange={setReturnTime} times={returnTimes} />
+          </div>
+        </div>
+      )}
       <QuotePartyFields passengers={passengers} onPassengersChange={setPassengers} luggage={luggage} onLuggageChange={setLuggage} />
       <JourneyAddOns addOns={addOns} selectedIds={selectedAddOnIds} onChange={setSelectedAddOnIds} />
       <Button className="mt-5 w-full bg-[#075fbd] font-bold text-white shadow-lg shadow-[#075fbd]/25 hover:bg-[#054d99]" size="lg" onClick={continueToBooking}>Get My Fixed Price <ArrowRight className="size-4" /></Button>
