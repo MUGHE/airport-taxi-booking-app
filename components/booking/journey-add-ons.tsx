@@ -29,7 +29,7 @@ export function JourneyAddOns({ addOns, selectedIds, onChange }: { addOns: Booki
                   Wider forms (≥360px): three small cards (radio + price on top, name, one-line description).
                   The full description shows in the tooltip. */}
               <label className={cn(
-                "grid h-full min-w-0 cursor-pointer items-center gap-x-2.5 gap-y-0.5 rounded-xl border p-2.5 transition-colors",
+                "grid h-full min-w-0 cursor-pointer items-center gap-x-2.5 gap-y-0.5 rounded-xl border p-2 transition-colors",
                 "grid-cols-[auto_minmax(0,1fr)_auto] [grid-template-areas:'radio_name_badge'_'radio_desc_badge']",
                 "@min-[360px]:grid-cols-[auto_minmax(0,1fr)] @min-[360px]:content-start @min-[360px]:gap-y-1.5 @min-[360px]:[grid-template-areas:'radio_badge'_'name_name'_'desc_desc']",
                 checked ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border bg-card hover:border-primary/40",
@@ -47,11 +47,14 @@ export function JourneyAddOns({ addOns, selectedIds, onChange }: { addOns: Booki
                 <span className={cn("justify-self-end rounded-md px-1.5 py-0.5 text-[11px] font-semibold [grid-area:badge]", checked ? "bg-primary text-primary-foreground" : "bg-secondary text-foreground")}>
                   {addOn.price === 0 ? "Free" : `+${formatCurrency(addOn.price)}`}
                 </span>
-                <span className="flex min-w-0 items-center gap-1 text-[13px] font-semibold leading-tight text-foreground [grid-area:name]">
-                  <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{addOn.name}</span>
+                {/* Name on one line at a size that fits the whole name ("VIP Meet & Greet"); it only
+                    wraps on a card too narrow for it. The description stays one truncated line, read in
+                    full in the tooltip. */}
+                <span className="flex min-w-0 items-center gap-1 text-[12px] font-semibold leading-tight tracking-tight text-foreground [grid-area:name]">
+                  <Icon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 break-words">{addOn.name}</span>
                 </span>
-                {description && <span className="truncate text-[11px] text-muted-foreground [grid-area:desc]">{description}</span>}
+                {description && <span className="truncate text-[10.5px] text-muted-foreground [grid-area:desc]">{description}</span>}
               </label>
             </AddOnTooltip>
           )

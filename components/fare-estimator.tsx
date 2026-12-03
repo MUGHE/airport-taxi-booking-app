@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { ArrowRight, ArrowRightLeft, Calendar as CalendarIcon, MapPinPlus, X } from "lucide-react"
+import { ArrowRight, ArrowRightLeft, Calendar as CalendarIcon, MapPinPlus, Repeat, X } from "lucide-react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
@@ -55,6 +55,7 @@ export function FareEstimator({
   const [stops, setStops] = useState<PlaceSelection[]>([])
   const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>([])
   const [passengers, setPassengers] = useState(1)
+  const [returnTrip, setReturnTrip] = useState(false)
   const [luggage, setLuggage] = useState<LuggageCounts>({})
   const [pickupDate, setPickupDate] = useState("")
   const [pickupTime, setPickupTime] = useState("")
@@ -94,6 +95,7 @@ export function FareEstimator({
     setSelectedAddOnIds([])
     setPassengers(1)
     setLuggage({})
+    setReturnTrip(false)
     clearQuoteDraft()
   }
 
@@ -140,6 +142,8 @@ export function FareEstimator({
       // Party size and luggage prefill the booking's Details step; the luggage breakdown (incl.
       // wheelchair / pushchair) goes to the driver notes since bookings only store a bag count.
       passengers: String(passengers),
+      // Opens /book with "Book a return trip" already ticked; the return date/time is picked there.
+      ...(returnTrip ? { returnTrip: "1" } : {}),
       ...(luggageTotal(luggage) > 0 ? { bags: String(bootItems(luggage)), notes: `Luggage: ${luggageSummary(luggage)}` } : {}),
       ...extraParams,
     })
@@ -154,6 +158,26 @@ export function FareEstimator({
         layout === "hub" ? "lg:p-5" : ""
       }`}
     >
+      <div role="radiogroup" aria-label="Trip type" className="mb-4 grid grid-cols-2 gap-1 rounded-2xl bg-secondary p-1">
+        {([[false, "One Way", ArrowRight], [true, "Return Trip", Repeat]] as const).map(([value, label, Icon]) => {
+          const active = returnTrip === value
+          return (
+            <button
+              key={label}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => setReturnTrip(value)}
+              className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                active ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Icon aria-hidden className={`size-4 ${active ? "text-amber-400" : ""}`} />
+              {label}
+            </button>
+          )
+        })}
+      </div>
       <div className="sm:hidden">
         <RouteCard bare pickup={pickup} dropoff={dropoff} stops={stops} maxStops={MAX_STOPS} pricePerStop={stopPricing.pricePerStop} onPickupChange={setPickup} onDropoffChange={setDropoff} onStopsChange={setStops} />
       </div>
