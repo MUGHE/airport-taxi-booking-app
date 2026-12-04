@@ -2,6 +2,7 @@ import Image from "next/image"
 import { ShieldCheck, Star, Clock, Sparkles } from "lucide-react"
 import { FareEstimator } from "@/components/fare-estimator"
 import { getBookingAddOns, getSitePromotion, getStopPricing } from "@/lib/actions"
+import { promotionLabel } from "@/lib/pricing"
 
 export async function Hero() {
   const [promotion, stopPricing, addOns] = await Promise.all([getSitePromotion(), getStopPricing(), getBookingAddOns()])
@@ -26,7 +27,7 @@ export async function Hero() {
           {promotion.active ? (
             <span className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-medium text-primary backdrop-blur">
               <Sparkles className="size-3.5" />
-              Limited time: {promotion.discountPercent}% off every airport transfer
+              Limited-time offer: {promotionLabel(promotion.discountPercent)}
             </span>
           ) : (
             <span className="inline-flex items-center gap-2 rounded-full border border-border/70 bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground backdrop-blur">

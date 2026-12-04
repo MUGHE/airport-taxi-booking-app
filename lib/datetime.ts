@@ -51,3 +51,14 @@ export function formatDate(value: string) {
     ? new Date(`${value}T00:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
     : ""
 }
+
+/** True when the return pickup is strictly after the outbound pickup. Dates "YYYY-MM-DD", times "HH:MM". */
+export function isReturnAfterPickup(pickupDate: string, pickupTime: string, returnDate: string, returnTime: string): boolean {
+  return Boolean(pickupDate && pickupTime && returnDate && returnTime) && `${returnDate}T${returnTime}` > `${pickupDate}T${pickupTime}`
+}
+
+/** Slots a return pickup can use: not in the past, and strictly after the outbound pickup on the same day. */
+export function returnTimeSlots(pickupDate: string, pickupTime: string, returnDate: string, today: string): string[] {
+  const minTimeToday = minPickupTimeToday()
+  return TIME_SLOTS.filter((t) => (returnDate !== today || t >= minTimeToday) && (returnDate !== pickupDate || !pickupTime || t > pickupTime))
+}

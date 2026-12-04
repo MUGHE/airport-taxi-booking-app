@@ -10,6 +10,10 @@ export type QuoteDraft = {
   stops: PlaceSelection[]
   pickupDate: string
   pickupTime: string
+  /** One way / return choice and the return pickup, so it survives moving between the homepage and /book. */
+  returnTrip?: boolean
+  returnDate?: string
+  returnTime?: string
 }
 
 const isPlace = (value: unknown): value is PlaceSelection => {
@@ -38,12 +42,16 @@ export function readQuoteDraft(today: string): QuoteDraft | null {
     if (!raw) return null
     const data = JSON.parse(raw) as Partial<QuoteDraft>
     const dateValid = typeof data.pickupDate === "string" && data.pickupDate >= today
+    const returnValid = typeof data.returnDate === "string" && data.returnDate >= today
     return {
       pickup: isPlace(data.pickup) ? data.pickup : null,
       dropoff: isPlace(data.dropoff) ? data.dropoff : null,
       stops: Array.isArray(data.stops) ? data.stops.filter(isPlace) : [],
       pickupDate: dateValid ? data.pickupDate! : "",
       pickupTime: dateValid && typeof data.pickupTime === "string" ? data.pickupTime : "",
+      returnTrip: data.returnTrip === true,
+      returnDate: returnValid ? data.returnDate! : "",
+      returnTime: returnValid && typeof data.returnTime === "string" ? data.returnTime : "",
     }
   } catch {
     return null

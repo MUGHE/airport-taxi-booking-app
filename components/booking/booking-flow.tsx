@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import Image from "next/image"
-import { ArrowLeft, ArrowRight, Backpack, Banknote, Briefcase, Calendar as CalendarIcon, Check, ChevronUp, CreditCard, Loader2, MapPin, MapPinPlus, Repeat, Sparkles, TicketPercent, Users, X } from "lucide-react"
+import { AlertCircle, ArrowLeft, ArrowRight, Backpack, Banknote, Briefcase, Calendar as CalendarIcon, Check, ChevronUp, CreditCard, Loader2, MapPin, MapPinPlus, Repeat, Sparkles, TicketPercent, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -12,7 +12,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Calendar } from "@/components/ui/calendar"
 import { TimePicker } from "@/components/ui/time-picker"
-import { applyPromotion, computeDiscount, computeFare, congestionChargeFor, formatCurrency, maxBags, seatCount, vehicleImageAlt } from "@/lib/fleet"
+import { computeFare, congestionChargeFor, formatCurrency, maxBags, seatCount, vehicleImageAlt } from "@/lib/fleet"
+import { priceJourney, promotionLabel, withoutDiscounts, type JourneyPrice, type PricingRules } from "@/lib/pricing"
 import { createBooking, createReturnBooking, getDistanceQuote, getSignedInCustomer, previewPromoCode } from "@/lib/actions"
 import { DestinationPicker, type PlaceSelection } from "@/components/destination-picker"
 import { RouteCard } from "@/components/route-search"
@@ -21,7 +22,7 @@ import { AddOnTooltip } from "@/components/booking/add-on-tooltip"
 import { addOnDescription } from "@/lib/add-on-descriptions"
 import type { BookingAddOn, CongestionZone, Customer, PaymentMethod, PromoDiscountType, ReturnTripDiscount, SitePromotion, StopPricing, VehicleClass } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { formatDate, localDate, minPickupTimeToday, TIME_SLOTS } from "@/lib/datetime"
+import { formatDate, isReturnAfterPickup, localDate, minPickupTimeToday, returnTimeSlots, TIME_SLOTS } from "@/lib/datetime"
 import { toast } from "sonner"
 import { trackPublicEvent } from "@/lib/analytics"
 import { formatDuration, formatMiles, saveQuoteDraft } from "@/lib/quote-draft"
@@ -162,91 +163,116 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
     }
   }, [pickupDate, today])
 
-  // A return trip can't depart before the outbound one — re-validate whenever either
-  // date/time changes, same reasoning as the pickup-date/time effects above.
+  // A return trip must start after the outbound pickup (and not in the past). Moving the outbound
+  // later can leave the return before it: clear what no longer fits so it's picked again, the
+  // same rule the homepage quote form applies.
   useEffect(() => {
-    if (wantsReturn && returnDate && pickupDate && returnDate < pickupDate) setReturnDate(pickupDate)
-  }, [wantsReturn, returnDate, pickupDate])
-
-  useEffect(() => {
-    if (wantsReturn && returnDate === pickupDate && returnTime && pickupTime && returnTime < pickupTime) setReturnTime(pickupTime)
-  }, [wantsReturn, returnDate, pickupDate, returnTime, pickupTime])
-
-  useEffect(() => {
-    if (wantsReturn && returnDate === today && returnTime) {
-      const minTime = minPickupTimeToday()
-      if (returnTime < minTime) setReturnTime(minTime)
-    }
-  }, [wantsReturn, returnDate, today])
+    const minReturnDate = pickupDate && pickupDate > today ? pickupDate : today
+    if (returnDate && returnDate < minReturnDate) { setReturnDate(""); setReturnTime("") }
+    else if (returnTime && !returnTimeSlots(pickupDate, pickupTime, returnDate, today).includes(returnTime)) setReturnTime("")
+  }, [returnDate, returnTime, pickupDate, pickupTime, today])
+  const returnValid = isReturnAfterPickup(pickupDate, pickupTime, returnDate, returnTime)
 
   // Stops change distance/duration (and so the fare), so the route must be recalculated
   // whenever they're added, removed, or edited — not just when pickup/drop-off change.
   const stopsKey = stops.map((s) => `${s.lat},${s.lng}`).join("|")
+  // Bumped by "Try again" after a failed route lookup, to re-run the effect below.
+  const [routeAttempt, setRouteAttempt] = useState(0)
+  const [routeError, setRouteError] = useState(false)
   useEffect(() => {
     let active = true
+    setRouteError(false)
     if (!pickup || !dropoff) { setDistanceMiles(null); setDurationMinutes(null); setDistanceLoading(false); return }
     setDistanceLoading(true); setDistanceMiles(null)
+    const fail = (message?: string) => { if (!active) return; setRouteError(true); toast.error(message || "Couldn't calculate this route.") }
     void getDistanceQuote({ lat: pickup.lat, lng: pickup.lng }, { lat: dropoff.lat, lng: dropoff.lng }, stops.map((s) => ({ lat: s.lat, lng: s.lng })))
-      .then((res) => { if (!active) return; if (res.ok && res.distanceMiles != null && res.durationMinutes != null) { setDistanceMiles(res.distanceMiles); setDurationMinutes(res.durationMinutes) } else toast.error(res.error || "Couldn't calculate this route.") })
-      .catch(() => active && toast.error("Couldn't calculate this route."))
+      .then((res) => { if (!active) return; if (res.ok && res.distanceMiles != null && res.durationMinutes != null) { setDistanceMiles(res.distanceMiles); setDurationMinutes(res.durationMinutes) } else fail(res.error) })
+      .catch(() => fail())
       .finally(() => active && setDistanceLoading(false))
     return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickup, dropoff, stopsKey])
+  }, [pickup, dropoff, stopsKey, routeAttempt])
 
   // Keep the homepage form in step with the trip as edited here, so going back to it shows this trip.
   useEffect(() => {
-    saveQuoteDraft({ pickup, dropoff, stops, pickupDate, pickupTime })
+    saveQuoteDraft({ pickup, dropoff, stops, pickupDate, pickupTime, returnTrip: wantsReturn, returnDate, returnTime })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickup, dropoff, stopsKey, pickupDate, pickupTime])
+  }, [pickup, dropoff, stopsKey, pickupDate, pickupTime, wantsReturn, returnDate, returnTime])
 
-  const quote = useMemo(() => vehicle && distanceMiles != null && durationMinutes != null ? computeFare(vehicle, distanceMiles, durationMinutes) : null, [vehicle, distanceMiles, durationMinutes])
-  // The site-wide promotion (if live) discounts the vehicle fare only — add-ons, stops, and any
-  // promo code still apply on top of that, so this is the one place the "real" fare is derived from.
-  const vehicleFare = quote ? (promotion.active ? applyPromotion(quote.fare, promotion.discountPercent) : quote.fare) : null
+  // ...and the URL, so a refresh of /book keeps the trip type and return pickup too.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (wantsReturn) { url.searchParams.set("returnTrip", "1"); url.searchParams.set("returnDate", returnDate); url.searchParams.set("returnTime", returnTime) }
+    else for (const key of ["returnTrip", "returnDate", "returnTime"]) url.searchParams.delete(key)
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url)
+  }, [wantsReturn, returnDate, returnTime])
+
   const addOnsTotal = useMemo(() => addOns.filter((addOn) => selectedAddOnIds.includes(addOn.id)).reduce((total, addOn) => total + addOn.price, 0), [addOns, selectedAddOnIds])
-  const stopsTotal = stops.length * stopPricing.pricePerStop
   // Same helper the server prices with, so the summary and the charged fare agree.
   const congestionCharge = congestionChargeFor([pickup, dropoff, ...stops].filter((p): p is PlaceSelection => p != null), congestionZones)
   // "Same as above" just reverses the outbound trip; otherwise the customer picks their own
   // return locations (e.g. flying home from a different airport than they arrived at).
   const effectiveReturnPickup = returnAddressSame ? dropoff : returnPickup
   const effectiveReturnDropoff = returnAddressSame ? pickup : returnDropoff
-  const canAdvance = step === 0 ? Boolean(pickup && dropoff && pickupDate && pickupTime) : step === 1 ? Boolean(vehicleId) : step === 2 ? Boolean(customerName.trim() && email.trim() && phone.trim() && (!wantsReturn || (returnDate && returnTime && effectiveReturnPickup && effectiveReturnDropoff))) : true
   // The server prices the return leg from its own route (the reverse of a journey is rarely the
-  // same distance/duration), so fetch that route here too — otherwise the estimate shown drifts
-  // from what's actually charged.
-  const returnRouteKey = wantsReturn && effectiveReturnPickup && effectiveReturnDropoff ? `${effectiveReturnPickup.lat},${effectiveReturnPickup.lng}|${effectiveReturnDropoff.lat},${effectiveReturnDropoff.lng}` : ""
+  // same distance/duration), so that route is fetched up front — even for a one-way booking, whose
+  // vehicle cards offer the return price — and the return price waits for it rather than guessing.
+  const returnRouteKey = effectiveReturnPickup && effectiveReturnDropoff ? `${effectiveReturnPickup.lat},${effectiveReturnPickup.lng}|${effectiveReturnDropoff.lat},${effectiveReturnDropoff.lng}` : ""
+  const [returnRouteAttempt, setReturnRouteAttempt] = useState(0)
+  const [returnRouteLoading, setReturnRouteLoading] = useState(false)
+  const [returnRouteError, setReturnRouteError] = useState(false)
   useEffect(() => {
     let active = true
-    setReturnRoute(null)
-    if (!returnRouteKey || !effectiveReturnPickup || !effectiveReturnDropoff) return
+    setReturnRoute(null); setReturnRouteError(false)
+    if (!returnRouteKey || !effectiveReturnPickup || !effectiveReturnDropoff) { setReturnRouteLoading(false); return }
+    setReturnRouteLoading(true)
     void getDistanceQuote({ lat: effectiveReturnPickup.lat, lng: effectiveReturnPickup.lng }, { lat: effectiveReturnDropoff.lat, lng: effectiveReturnDropoff.lng })
-      .then((res) => { if (active && res.ok && res.distanceMiles != null && res.durationMinutes != null) setReturnRoute({ distanceMiles: res.distanceMiles, durationMinutes: res.durationMinutes }) })
-      .catch(() => {})
+      .then((res) => { if (!active) return; if (res.ok && res.distanceMiles != null && res.durationMinutes != null) setReturnRoute({ distanceMiles: res.distanceMiles, durationMinutes: res.durationMinutes }); else setReturnRouteError(true) })
+      .catch(() => active && setReturnRouteError(true))
+      .finally(() => active && setReturnRouteLoading(false))
     return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [returnRouteKey])
-  // Return-leg fare, built exactly like the server does it: base fare from the return route
-  // (outbound route as a stand-in until it's chosen/loaded), site promotion, then the return
-  // discount — and the congestion charge for the return endpoints added on top, undiscounted.
-  const returnQuote = vehicle && returnRoute ? computeFare(vehicle, returnRoute.distanceMiles, returnRoute.durationMinutes) : quote
-  const returnCongestionCharge = returnRouteKey ? congestionChargeFor([effectiveReturnPickup!, effectiveReturnDropoff!], congestionZones) : congestionCharge
-  const returnVehicleFare = returnQuote ? (promotion.active ? applyPromotion(returnQuote.fare, promotion.discountPercent) : returnQuote.fare) : null
-  const returnFareFull = returnVehicleFare != null ? returnVehicleFare + returnCongestionCharge : null
-  const returnFareEstimate = returnVehicleFare != null ? (returnDiscount.active ? applyPromotion(returnVehicleFare, returnDiscount.discountPercent) : returnVehicleFare) + returnCongestionCharge : null
-  // Mirrors Summary's own total/combinedTotal calc below — duplicated (not lifted) so the mobile
-  // action bar can show the same figure without changing Summary's props.
-  const mobileSubtotal = vehicleFare != null ? vehicleFare + addOnsTotal + stopsTotal + congestionCharge : null
-  const mobileDiscount = mobileSubtotal != null && appliedPromo ? computeDiscount(mobileSubtotal, appliedPromo) : 0
-  const mobileTotal = mobileSubtotal != null ? mobileSubtotal - mobileDiscount : null
-  const mobileCombinedTotal = wantsReturn && mobileTotal != null && returnFareEstimate != null ? mobileTotal + returnFareEstimate : null
-  function next() { if (!canAdvance) return toast.error("Please complete the required fields to continue."); setStep((value) => Math.min(value + 1, 3)) }
+  }, [returnRouteKey, returnRouteAttempt])
+  // The return leg has no stops of its own, so only its two endpoints can carry a congestion charge.
+  const returnCongestionCharge = effectiveReturnPickup && effectiveReturnDropoff ? congestionChargeFor([effectiveReturnPickup, effectiveReturnDropoff], congestionZones) : 0
+
+  const pricingRules: PricingRules = useMemo(() => ({ promotion, returnDiscount, pricePerStop: stopPricing.pricePerStop }), [promotion, returnDiscount, stopPricing.pricePerStop])
+  // Every price on every step comes from here (lib/pricing.ts — the same function the server
+  // charges with): one-way or with the return leg, for any vehicle. null while a route it needs
+  // is still loading (or failed), so a price is never shown before it's the real one.
+  // beforeOffers: the same price with the site promotion and return discount off — the "was" price.
+  const priceFor = (item: VehicleClass, withReturn: boolean, beforeOffers = false): JourneyPrice | null => {
+    if (distanceMiles == null || durationMinutes == null) return null
+    if (withReturn && !returnRoute) return null
+    return priceJourney({
+      rules: beforeOffers ? withoutDiscounts(pricingRules) : pricingRules,
+      outbound: { baseFare: computeFare(item, distanceMiles, durationMinutes).fare, addOnsTotal, stopCount: stops.length, congestionCharge },
+      returnLeg: withReturn && returnRoute ? { baseFare: computeFare(item, returnRoute.distanceMiles, returnRoute.durationMinutes).fare, congestionCharge: returnCongestionCharge } : null,
+      promo: appliedPromo,
+    })
+  }
+  const journey = vehicle ? priceFor(vehicle, wantsReturn) : null
+  const journeyBeforeOffers = vehicle ? priceFor(vehicle, wantsReturn, true) : null
+  // The return leg's own price, whether or not it's booked yet (the Details step's offer quotes it).
+  const returnLegPrice = vehicle ? priceFor(vehicle, true)?.returnLeg ?? null : null
+  const returnPriceLoading = returnRouteLoading || (distanceLoading && returnRoute == null)
+
+  const canAdvance = step === 0 ? Boolean(pickup && dropoff && pickupDate && pickupTime) : step === 1 ? Boolean(vehicleId && (!wantsReturn || (returnValid && journey))) : step === 2 ? Boolean(customerName.trim() && email.trim() && phone.trim() && (!wantsReturn || (returnValid && effectiveReturnPickup && effectiveReturnDropoff && journey))) : true
+  function next() {
+    if (!canAdvance) {
+      if (step === 1 && !vehicleId) return toast.error("Choose a vehicle to continue.")
+      if (wantsReturn && !returnValid) return toast.error("Choose a return date and time after your pickup.")
+      if (wantsReturn && !journey) return toast.error(returnRouteError ? "We couldn't price your return trip. Try again, or switch to one way." : "Still calculating your return fare — one moment.")
+      return toast.error("Please complete the required fields to continue.")
+    }
+    setStep((value) => Math.min(value + 1, 3))
+  }
   function applyPromo() {
-    if (vehicleFare == null) return toast.error("Select a vehicle before applying a promo code.")
+    const outbound = vehicle ? priceFor(vehicle, false)?.outbound : null
+    if (!outbound) return toast.error("Select a vehicle before applying a promo code.")
     if (!promoInput.trim()) return
     startPromoTransition(async () => {
-      const res = await previewPromoCode(promoInput, vehicleFare + addOnsTotal + stopsTotal + congestionCharge)
+      const res = await previewPromoCode(promoInput, outbound.subtotal)
       if (!res.ok || !res.code || !res.discountType || res.discountValue == null) { toast.error(res.error || "Invalid promo code."); return }
       setAppliedPromo({ code: res.code, discountType: res.discountType, discountValue: res.discountValue })
       toast.success(`Promo code ${res.code} applied.`)
@@ -255,7 +281,7 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
   function removePromo() { setAppliedPromo(null); setPromoInput("") }
   function submit() {
     if (!pickup || !dropoff) return
-    if (wantsReturn && (!returnDate || !returnTime)) return toast.error("Choose a date and time for your return trip.")
+    if (wantsReturn && !returnValid) return toast.error("Choose a return date and time after your pickup.")
     if (wantsReturn && !returnAddressSame && (!returnPickup || !returnDropoff)) return toast.error("Choose pickup and drop-off addresses for your return trip.")
     startTransition(async () => {
       const res = await createBooking({ direction, airportId: airport?.placeId || "custom", sourcePlaceId, sourcePlaceSlug, destinationAddress: dropoff.address, destinationLat: dropoff.lat, destinationLng: dropoff.lng, pickupAddress: pickup.address, pickupLat: pickup.lat, pickupLng: pickup.lng, dropoffAddress: dropoff.address, dropoffLat: dropoff.lat, dropoffLng: dropoff.lng, vehicleId, pickupDate, pickupTime, flightNumber: flightNumber.trim(), passengers, bags, customerName: customerName.trim(), email: email.trim(), phone: phone.trim(), notes: notes.trim(), addOnIds: selectedAddOnIds, stops, promoCode: appliedPromo?.code, paymentMethod })
@@ -277,21 +303,25 @@ export function BookingFlow({ vehicles = [], addOns = [], promotion = NO_PROMOTI
 
   // Built once and reused in both places it can appear — the desktop sidebar and the mobile
   // action bar's expandable panel — so there is exactly one place that lists Summary's props.
-  const summaryPanel = (showMap: boolean) => <Summary showMap={showMap} pickup={pickup} dropoff={dropoff} stops={stops} stopsTotal={stopsTotal} congestionCharge={congestionCharge} quote={quote} vehicleFare={vehicleFare} addOnsTotal={addOnsTotal} vehicle={vehicle} pickupDate={pickupDate} pickupTime={pickupTime} promotion={promotion} promoInput={promoInput} setPromoInput={setPromoInput} appliedPromo={appliedPromo} promoPending={promoPending} onApplyPromo={applyPromo} onRemovePromo={removePromo} wantsReturn={wantsReturn} returnDate={returnDate} returnTime={returnTime} returnFare={returnFareEstimate} returnDiscount={returnDiscount} paymentMethod={paymentMethod} distanceMiles={distanceMiles} durationMinutes={durationMinutes} distanceLoading={distanceLoading} />
+  const summaryPanel = (showMap: boolean) => <Summary showMap={showMap} pickup={pickup} dropoff={dropoff} stops={stops} journey={journey} journeyBeforeOffers={journeyBeforeOffers} priceLoading={distanceLoading || (wantsReturn && returnPriceLoading)} vehicle={vehicle} pickupDate={pickupDate} pickupTime={pickupTime} promotion={promotion} promoInput={promoInput} setPromoInput={setPromoInput} appliedPromo={appliedPromo} promoPending={promoPending} onApplyPromo={applyPromo} onRemovePromo={removePromo} wantsReturn={wantsReturn} returnDate={returnDate} returnTime={returnTime} returnDiscount={returnDiscount} paymentMethod={paymentMethod} distanceMiles={distanceMiles} durationMinutes={durationMinutes} distanceLoading={distanceLoading} />
+  // The return date/time pickers, shared by the Vehicle step (when switching to a return there) and
+  // the Details step's return-trip box, so both apply the same "after the outbound pickup" rule.
+  const returnFields = <ReturnDateTimeFields pickupDate={pickupDate} pickupTime={pickupTime} today={today} returnDate={returnDate} setReturnDate={setReturnDate} returnTime={returnTime} setReturnTime={setReturnTime} />
 
   return <><div className="grid gap-8 pb-24 lg:grid-cols-[1fr_340px] lg:pb-0"><div className="min-w-0">{promotion.active && <PromotionBanner percent={promotion.discountPercent} />}<MobileStepHeader step={step} onBack={() => setStep((value) => Math.max(value - 1, 0))} /><div className="hidden sm:block"><Stepper step={step} onSelect={(index) => { if (!isPending) setStep(index) }} /></div><div className="mt-8">
     {step === 0 && <TripStep pickup={pickup} setPickup={setPickup} dropoff={dropoff} setDropoff={setDropoff} pickupDate={pickupDate} setPickupDate={setPickupDate} pickupTime={pickupTime} setPickupTime={setPickupTime} today={today} stops={stops} setStops={setStops} stopPricing={stopPricing} />}
-    {step === 1 && <VehicleStep vehicleId={vehicleId} setVehicleId={setVehicleId} distanceMiles={distanceMiles} durationMinutes={durationMinutes} vehicles={fittingVehicles} loading={distanceLoading} promotion={promotion} congestionCharge={congestionCharge} />}
-    {step === 2 && <DetailsStep {...{ customer, customerName, setCustomerName, email, setEmail, phone, setPhone, passengers, setPassengers, bags, setBags, notes, setNotes, flightNumber, setFlightNumber, addOns, selectedAddOnIds, setSelectedAddOnIds, pickup, dropoff, pickupDate, pickupTime, today, wantsReturn, setWantsReturn, returnDate, setReturnDate, returnTime, setReturnTime, returnDiscount, returnAddressSame, setReturnAddressSame, returnPickup, setReturnPickup, returnDropoff, setReturnDropoff, vehicleFare, returnFare: returnFareEstimate, returnFareFull }} maxCapacity={vehicle ? seatCount(vehicle) : 6} maxLuggage={vehicle ? maxBags(vehicle, passengers) : 0} />}
-    {step === 3 && <ReviewStep pickup={pickup?.address || ""} dropoff={dropoff?.address || ""} stops={stops} stopsTotal={stopsTotal} vehicle={vehicle?.name || ""} pickupDate={pickupDate} pickupTime={pickupTime} flightNumber={flightNumber} passengers={passengers} bags={bags} customerName={customerName} email={email} phone={phone} notes={notes} addOns={addOns.filter((addOn) => selectedAddOnIds.includes(addOn.id))} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} wantsReturn={wantsReturn} returnDate={returnDate} returnTime={returnTime} returnFare={returnFareEstimate} returnDiscount={returnDiscount} returnPickupAddress={effectiveReturnPickup?.address || ""} returnDropoffAddress={effectiveReturnDropoff?.address || ""} />}
+    {step === 1 && <VehicleStep vehicleId={vehicleId} setVehicleId={setVehicleId} vehicles={fittingVehicles} loading={distanceLoading} routeError={routeError} onRetryRoute={() => setRouteAttempt((n) => n + 1)} promotion={promotion} returnDiscount={returnDiscount} priceFor={priceFor} wantsReturn={wantsReturn} setWantsReturn={setWantsReturn} returnValid={returnValid} returnLoading={returnPriceLoading} returnError={returnRouteError} onRetryReturn={() => setReturnRouteAttempt((n) => n + 1)} returnFields={returnFields} returnPickupAddress={effectiveReturnPickup?.address || ""} returnDropoffAddress={effectiveReturnDropoff?.address || ""} />}
+    {step === 2 && <DetailsStep {...{ customer, customerName, setCustomerName, email, setEmail, phone, setPhone, passengers, setPassengers, bags, setBags, notes, setNotes, flightNumber, setFlightNumber, addOns, selectedAddOnIds, setSelectedAddOnIds, pickup, dropoff, wantsReturn, setWantsReturn, returnDiscount, returnAddressSame, setReturnAddressSame, returnPickup, setReturnPickup, returnDropoff, setReturnDropoff, returnLegPrice, returnFields }} maxCapacity={vehicle ? seatCount(vehicle) : 6} maxLuggage={vehicle ? maxBags(vehicle, passengers) : 0} />}
+    {step === 3 && <ReviewStep pickup={pickup?.address || ""} dropoff={dropoff?.address || ""} stops={stops} journey={journey} appliedPromo={appliedPromo} vehicle={vehicle?.name || ""} pickupDate={pickupDate} pickupTime={pickupTime} flightNumber={flightNumber} passengers={passengers} bags={bags} customerName={customerName} email={email} phone={phone} notes={notes} addOns={addOns.filter((addOn) => selectedAddOnIds.includes(addOn.id))} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} wantsReturn={wantsReturn} returnDate={returnDate} returnTime={returnTime} returnDiscount={returnDiscount} returnPickupAddress={effectiveReturnPickup?.address || ""} returnDropoffAddress={effectiveReturnDropoff?.address || ""} />}
   </div><div className="mt-8 hidden justify-between gap-3 sm:flex"><Button variant="ghost" onClick={() => setStep((value) => Math.max(value - 1, 0))} disabled={step === 0 || isPending}><ArrowLeft className="size-4" />Back</Button>{step < 3 ? <Button onClick={next}>Continue<ArrowRight className="size-4" /></Button> : <Button onClick={submit} disabled={isPending}>{isPending && <Loader2 className="size-4 animate-spin" />}Confirm booking</Button>}</div></div>
     <div className="hidden sm:block">{summaryPanel(true)}</div></div>
     {/* No map in the bottom sheet: it costs ~200px of a panel whose whole job is the fare
         breakdown and the offer field, and the route is already shown on the Trip step. */}
-    <MobileActionBar step={step} total={mobileTotal} combinedTotal={mobileCombinedTotal} wantsReturn={wantsReturn} isPending={isPending} onNext={next} onSubmit={submit} summary={summaryPanel(false)} canApplyPromo={quote != null} appliedPromo={appliedPromo} onRemovePromo={removePromo} />
+    <MobileActionBar step={step} total={journey?.total ?? null} wantsReturn={wantsReturn} isPending={isPending} onNext={next} onSubmit={submit} summary={summaryPanel(false)} canApplyPromo={journey != null} appliedPromo={appliedPromo} onRemovePromo={removePromo} />
   </>
 }
-function PromotionBanner({ percent }: { percent: number }) { return <div className="mb-6 flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm font-medium text-primary"><Sparkles className="size-4 shrink-0" />Limited-time offer: Flat {percent}% off every Ride.</div> }
+// Same wording as the homepage offer (promotionLabel), so the two never disagree.
+function PromotionBanner({ percent }: { percent: number }) { return <div className="mb-6 flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm font-medium text-primary"><Sparkles className="size-4 shrink-0" />Limited-time offer: {promotionLabel(percent)}.</div> }
 
 // Steps already done are buttons back to themselves (e.g. "Trip" to change the route); later ones aren't,
 // since each step needs the one before it complete.
@@ -331,7 +361,7 @@ function MobileStepHeader({ step, onBack }: { step: number; onBack: () => void }
 // content. Shows the running total once a vehicle (and so a fare) exists; step 0 has none yet.
 // z-index sits above the site-wide help bubble (help-button.tsx, z-50) so that floating button can
 // never sit on top of the primary action.
-function MobileActionBar({ step, total, combinedTotal, wantsReturn, isPending, onNext, onSubmit, summary, canApplyPromo, appliedPromo, onRemovePromo }: { step: number; total: number | null; combinedTotal: number | null; wantsReturn: boolean; isPending: boolean; onNext: () => void; onSubmit: () => void; summary: React.ReactNode; canApplyPromo: boolean; appliedPromo: AppliedPromo | null; onRemovePromo: () => void }) {
+function MobileActionBar({ step, total, wantsReturn, isPending, onNext, onSubmit, summary, canApplyPromo, appliedPromo, onRemovePromo }: { step: number; total: number | null; wantsReturn: boolean; isPending: boolean; onNext: () => void; onSubmit: () => void; summary: React.ReactNode; canApplyPromo: boolean; appliedPromo: AppliedPromo | null; onRemovePromo: () => void }) {
   const barRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   // Drives the arrival animation on the promo field (see openPromo and globals.css).
@@ -370,8 +400,9 @@ function MobileActionBar({ step, total, combinedTotal, wantsReturn, isPending, o
   useEffect(() => setOpen(false), [step])
 
   const showReview = step === 3
-  const price = showReview && wantsReturn ? combinedTotal : total
-  const priceLabel = showReview && wantsReturn ? "Combined total" : wantsReturn ? "Outbound fare" : "Total"
+  // One figure on every step: the whole booking (both legs on a return), as it will be charged.
+  const price = total
+  const priceLabel = wantsReturn ? "Return total" : "Total"
   // Nothing worth expanding for until a vehicle (and so a fare) is chosen on Trip.
   const canExpand = price != null
 
@@ -594,33 +625,119 @@ function TripStep({ pickup, setPickup, dropoff, setDropoff, pickupDate, setPicku
   </div>
   </div>
 }
-function VehicleStep({ vehicleId, setVehicleId, distanceMiles, durationMinutes, vehicles, loading, promotion, congestionCharge }: { vehicleId: string; setVehicleId: (value: string) => void; distanceMiles: number | null; durationMinutes: number | null; vehicles: VehicleClass[]; loading: boolean; promotion: SitePromotion; congestionCharge: number }) {
-  // One priced row per vehicle, so the whole fleet and its prices sit in a single scannable
-  // column on a phone; the roomier picture cards stay for wider screens.
+type VehicleStepProps = {
+  vehicleId: string
+  setVehicleId: (value: string) => void
+  vehicles: VehicleClass[]
+  loading: boolean
+  routeError: boolean
+  onRetryRoute: () => void
+  promotion: SitePromotion
+  returnDiscount: ReturnTripDiscount
+  priceFor: (item: VehicleClass, withReturn: boolean, beforeOffers?: boolean) => JourneyPrice | null
+  wantsReturn: boolean
+  setWantsReturn: (value: boolean) => void
+  returnValid: boolean
+  returnLoading: boolean
+  returnError: boolean
+  onRetryReturn: () => void
+  returnFields: React.ReactNode
+  returnPickupAddress: string
+  returnDropoffAddress: string
+}
+function VehicleStep({ vehicleId, setVehicleId, vehicles, loading, routeError, onRetryRoute, promotion, returnDiscount, priceFor, wantsReturn, setWantsReturn, returnValid, returnLoading, returnError, onRetryReturn, returnFields, returnPickupAddress, returnDropoffAddress }: VehicleStepProps) {
+  // Every figure here is the whole booking as it will be charged (lib/pricing.ts): one way, or —
+  // on a return — both legs together, so the price picked here is the price paid at the end.
   const priceOf = (item: VehicleClass) => {
-    const quote = distanceMiles != null && durationMinutes != null ? computeFare(item, distanceMiles, durationMinutes) : null
-    const vehicleFare = quote ? quote.fare : item.minFare
-    // Promotion discounts the vehicle fare only — congestionCharge is added after, same as Summary/mobileTotal.
-    const discountedFare = promotion.active ? applyPromotion(vehicleFare, promotion.discountPercent) : vehicleFare
-    return { quoted: quote !== null, original: vehicleFare + congestionCharge, price: discountedFare + congestionCharge }
+    const current = priceFor(item, wantsReturn)
+    const withReturn = wantsReturn ? current : priceFor(item, true)
+    const before = current ? priceFor(item, wantsReturn, true) : null
+    return { current, withReturn, before }
+  }
+  // "Add return trip" on a card books that vehicle as a return; the date/time fields above the
+  // cards then ask for the return pickup if it isn't set yet.
+  function addReturn(item: VehicleClass) {
+    setVehicleId(item.id)
+    setWantsReturn(true)
+    window.scrollTo({ top: 0, behavior: "smooth" })
+  }
+  const pricePending = loading || (wantsReturn && returnLoading)
+  const discounted = promotion.active || (wantsReturn && returnDiscount.active)
+
+  const mainPrice = (item: VehicleClass, size: "sm" | "lg") => {
+    const { current, before } = priceOf(item)
+    if (!current) {
+      // No price yet and nothing has failed: it's on its way (this also covers the first render,
+      // before the route lookup has even started).
+      const failed = routeError || (wantsReturn && returnError)
+      if (pricePending || !failed) return <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />Pricing…</span>
+      // No route (it failed): the lowest fare the vehicle can be, as before.
+      return <span className={cn("font-semibold", size === "lg" ? "text-[17px] tracking-[-0.01em]" : "")}>{routeError && !wantsReturn ? `from ${formatCurrency(item.minFare)}` : "—"}</span>
+    }
+    return <>
+      {wantsReturn && <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Return total</span>}
+      <span className="flex items-baseline gap-1.5">
+        {before && before.total > current.total && <span className={cn("text-muted-foreground line-through", size === "lg" ? "text-xs" : "text-sm")}>{formatCurrency(before.total)}</span>}
+        <span className={cn("font-semibold", size === "lg" && "text-[17px] tracking-[-0.01em]", discounted && "text-primary")}>{formatCurrency(current.total)}</span>
+      </span>
+      {wantsReturn && current.returnLeg && <span className="text-[11px] text-muted-foreground">{formatCurrency(current.outbound.total)} out + {formatCurrency(current.returnLeg.total)} back</span>}
+    </>
+  }
+  // On a one-way booking, the price of the same vehicle as a return — tap it to switch.
+  const returnOffer = (item: VehicleClass) => {
+    if (wantsReturn) return null
+    const { current, withReturn } = priceOf(item)
+    if (!current) return null
+    if (returnError) return null
+    return <button type="button" onClick={() => addReturn(item)} aria-label={withReturn ? `Add return trip in the ${item.name}: ${formatCurrency(withReturn.total)} in total` : `Add return trip in the ${item.name}`}
+      className="relative z-10 inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-[11.5px] font-medium text-primary transition-colors hover:bg-primary/10 active:scale-95">
+      <Repeat className="size-3" />
+      {withReturn ? <>Return: {formatCurrency(withReturn.total)}</> : returnLoading ? <>Return: <Loader2 className="size-3 animate-spin" /></> : "Add return"}
+    </button>
   }
 
   return <div>
     <Heading title="Pick your vehicle" desc={loading ? "Calculating your route…" : "Fares are fixed and include all taxes, tolls, and gratuity."} />
 
-    {/* Phones: comparison list. */}
+    {/* Trip type — same control as the homepage quote form. */}
+    <div role="radiogroup" aria-label="Trip type" className="mb-4 grid grid-cols-2 gap-1 rounded-2xl bg-secondary p-1">
+      {([[false, "One Way", ArrowRight], [true, "Return Trip", Repeat]] as const).map(([value, label, Icon]) => {
+        const active = wantsReturn === value
+        return <button key={label} type="button" role="radio" aria-checked={active} onClick={() => setWantsReturn(value)}
+          className={cn("flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors", active ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+          <Icon aria-hidden className={cn("size-4", active && "text-amber-400")} />{label}
+        </button>
+      })}
+    </div>
+
+    {wantsReturn && <div className={cn("mb-4 rounded-2xl border p-4", returnValid ? "border-primary/30 bg-primary/5" : "border-primary bg-primary/5")}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold">{returnValid ? "Your return pickup" : "When should we pick you up for the return?"}</p>
+        {returnDiscount.active && <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">{returnDiscount.discountPercent}% off the return</span>}
+      </div>
+      {returnPickupAddress && returnDropoffAddress && <p className="mt-1 text-xs text-muted-foreground">{returnPickupAddress} → {returnDropoffAddress}</p>}
+      <div className="mt-3">{returnFields}</div>
+      <button type="button" onClick={() => setWantsReturn(false)} className="mt-3 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground">Switch back to one way</button>
+    </div>}
+
+    {(routeError || (returnError && (wantsReturn || !loading))) && !pricePending && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm">
+      <span className="flex items-center gap-2"><AlertCircle className="size-4 shrink-0 text-destructive" />{routeError ? "We couldn't calculate your route, so prices aren't final yet." : "We couldn't price the return journey."}</span>
+      <Button type="button" size="sm" variant="outline" onClick={routeError ? onRetryRoute : onRetryReturn}>Try again</Button>
+    </div>}
+
+    {/* Phones: comparison list. A card is a full-size select button underneath its content, so the
+        return offer inside it can be its own button (buttons can't nest). */}
     <div className="flex flex-col gap-2.5 sm:hidden">
       {vehicles.map((item, index) => {
-        const { quoted, original, price } = priceOf(item)
         const selected = item.id === vehicleId
-        return <button key={item.id} type="button" onClick={() => setVehicleId(item.id)}
-          aria-pressed={selected}
-          className={cn("animate-card-in flex w-full items-center gap-3 rounded-xl border bg-card p-2.5 text-left", selected ? "border-primary" : "border-border")}
+        return <div key={item.id}
+          className={cn("animate-card-in relative flex w-full items-center gap-3 rounded-xl border bg-card p-2.5 text-left", selected ? "border-primary" : "border-border")}
           style={{ borderWidth: selected ? "1.5px" : "1px", boxShadow: selected ? "0 0 0 3px oklch(0.48 0.16 256 / 0.12)" : undefined, animationDelay: `${index * 60}ms` }}>
-          <span className="relative flex size-[58px] w-21 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary">
+          <button type="button" onClick={() => setVehicleId(item.id)} aria-pressed={selected} aria-label={`Select ${item.name}`} className="absolute inset-0 rounded-[inherit] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" />
+          <span className="relative flex size-[58px] w-21 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary pointer-events-none">
             <Image src={item.image || "/placeholder.svg"} alt={vehicleImageAlt(item)} width={76} height={52} className="h-[52px] w-[76px] object-contain" />
           </span>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="pointer-events-none flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate text-[15px] font-semibold tracking-[-0.005em]">{item.name}</span>
             <span className="flex items-center gap-2.5 text-[12.5px] text-muted-foreground">
               <span className="flex items-center gap-1"><Users className="size-3.5" />{item.capacity}</span>
@@ -628,32 +745,37 @@ function VehicleStep({ vehicleId, setVehicleId, distanceMiles, durationMinutes, 
               {item.handLuggage ? <span className="flex items-center gap-1" title="Hand bags"><Backpack className="size-3.5" />{item.handLuggage}</span> : null}
             </span>
           </span>
-          <span className="flex shrink-0 flex-col items-end gap-1">
-            {promotion.active && <span className="text-xs text-muted-foreground line-through">{formatCurrency(original)}</span>}
-            <span className={cn("text-[17px] font-semibold tracking-[-0.01em]", promotion.active && "text-primary")}>{quoted ? formatCurrency(price) : `from ${formatCurrency(price)}`}</span>
-            {selected && <span className="flex size-5 items-center justify-center rounded-full bg-primary"><Check className="size-3 text-primary-foreground" strokeWidth={3.5} /></span>}
+          <span className="flex shrink-0 flex-col items-end gap-1 text-right">
+            <span className="pointer-events-none flex flex-col items-end">{mainPrice(item, "lg")}</span>
+            {returnOffer(item)}
+            {selected && <span className="pointer-events-none flex size-5 items-center justify-center rounded-full bg-primary"><Check className="size-3 text-primary-foreground" strokeWidth={3.5} /></span>}
           </span>
-        </button>
+        </div>
       })}
     </div>
 
     {/* Wider screens keep the picture cards. */}
     <div className="hidden gap-4 sm:grid sm:grid-cols-2">
       {vehicles.map((item, index) => {
-        const { quoted, original, price } = priceOf(item)
         const selected = item.id === vehicleId
         // Unselected cards stay the same white card + secondary image panel as the selected one —
         // selection is a soft primary halo + corner check mark, not a competing flat-color fill.
-        return <button key={item.id} type="button" onClick={() => setVehicleId(item.id)}
-          aria-pressed={selected}
-          className={cn("animate-card-in overflow-hidden rounded-2xl border bg-card text-left", selected ? "border-primary" : "border-border")}
+        return <div key={item.id}
+          className={cn("animate-card-in relative overflow-hidden rounded-2xl border bg-card text-left", selected ? "border-primary" : "border-border")}
           style={{ borderWidth: selected ? "1.5px" : "1px", boxShadow: selected ? "0 0 0 3px oklch(0.48 0.16 256 / 0.12), 0 6px 16px oklch(0.48 0.16 256 / 0.14)" : "0 1px 2px oklch(0.21 0.03 256 / 0.04)", animationDelay: `${index * 150}ms` }}>
+          <button type="button" onClick={() => setVehicleId(item.id)} aria-pressed={selected} aria-label={`Select ${item.name}`} className="absolute inset-0 z-[1] rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" />
           <div className="relative aspect-[4/3] bg-secondary">
             <Image src={item.image || "/placeholder.svg"} alt={vehicleImageAlt(item)} fill className="object-contain p-1.5" sizes="(max-width: 640px) 100vw, 320px" />
             {selected && <span className="absolute right-2.5 top-2.5 flex size-6 items-center justify-center rounded-full bg-primary shadow-sm"><Check className="size-3.5 text-primary-foreground" strokeWidth={3} /></span>}
           </div>
-          <div className="p-4"><h3 className="font-semibold">{item.name}</h3><div className="mt-1 flex gap-3 text-xs text-muted-foreground"><span className="flex items-center gap-1"><Users className="size-3.5" />{item.capacity}</span><span className="flex items-center gap-1"><Briefcase className="size-3.5" />{item.luggage}</span>{item.handLuggage ? <span className="flex items-center gap-1" title="Hand bags"><Backpack className="size-3.5" />{item.handLuggage}</span> : null}</div><div className="my-3 border-t border-border" /><div className="flex items-baseline gap-1.5">{promotion.active && <span className="text-sm text-muted-foreground line-through">{formatCurrency(original)}</span>}<span className={cn("font-semibold", promotion.active && "text-primary")}>{quoted ? formatCurrency(price) : `from ${formatCurrency(price)}`}</span></div>{promotion.active && <span className="mt-1 inline-block rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{promotion.discountPercent}% off</span>}</div>
-        </button>
+          <div className="p-4"><h3 className="font-semibold">{item.name}</h3><div className="mt-1 flex gap-3 text-xs text-muted-foreground"><span className="flex items-center gap-1"><Users className="size-3.5" />{item.capacity}</span><span className="flex items-center gap-1"><Briefcase className="size-3.5" />{item.luggage}</span>{item.handLuggage ? <span className="flex items-center gap-1" title="Hand bags"><Backpack className="size-3.5" />{item.handLuggage}</span> : null}</div><div className="my-3 border-t border-border" />
+            <div className="flex flex-col items-start gap-0.5">{mainPrice(item, "sm")}</div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {promotion.active && <span className="inline-block rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{promotion.discountPercent}% off</span>}
+              <span className="relative z-[2]">{returnOffer(item)}</span>
+            </div>
+          </div>
+        </div>
       })}
     </div>
   </div>
@@ -674,27 +796,47 @@ function DetailsStep(props: any) { return <div><Heading title="Passenger details
                 <span className={cn("font-medium", checked && "text-primary")}>{addOn.price === 0 ? "Free" : formatCurrency(addOn.price)}</span>
               </label></AddOnTooltip>
             })}</div></div><div className="sm:col-span-2"><Field label="Notes for your driver (optional)"><Textarea value={props.notes} onChange={(e) => props.setNotes(e.target.value)} rows={3} /></Field></div></div><ReturnTripOption {...props} /></div> }
-function ReturnTripOption(props: any) {
+// The return date/time pickers. The earliest return is just after the outbound pickup (and never in
+// the past) — the same rule as the homepage quote form (returnTimeSlots).
+function ReturnDateTimeFields({ pickupDate, pickupTime, today, returnDate, setReturnDate, returnTime, setReturnTime }: { pickupDate: string; pickupTime: string; today: string; returnDate: string; setReturnDate: (value: string) => void; returnTime: string; setReturnTime: (value: string) => void }) {
   const [returnDateOpen, setReturnDateOpen] = useState(false)
-  const { pickup, dropoff, pickupDate, pickupTime, today, wantsReturn, setWantsReturn, returnDate, setReturnDate, returnTime, setReturnTime, returnDiscount, returnAddressSame, setReturnAddressSame, returnPickup, setReturnPickup, returnDropoff, setReturnDropoff, returnFare, returnFareFull } = props
-  const minTimeToday = minPickupTimeToday()
-  const minReturnDate = pickupDate || today
-  // The return leg can't start before the outbound one lands — floor is whichever of
-  // "now" plus the lead-time buffer (if the return date is today) and the outbound pickup
-  // time (if same day) is later.
-  const returnFloorTime = [pickupDate && returnDate === pickupDate ? pickupTime : null, returnDate === today ? minTimeToday : null]
-    .filter((t: string | null): t is string => Boolean(t))
-    .reduce((max: string | null, t: string) => (max == null || t > max ? t : max), null as string | null)
-  const returnAvailableTimes = returnFloorTime ? TIME_SLOTS.filter((t) => t >= returnFloorTime) : TIME_SLOTS
+  const minReturnDate = pickupDate && pickupDate > today ? pickupDate : today
+  const returnAvailableTimes = returnTimeSlots(pickupDate, pickupTime, returnDate, today)
   function handleReturnDateChange(value: string) {
-    if (value && minReturnDate && value < minReturnDate) { toast.error("Return date can't be before your pickup date."); setReturnDate(minReturnDate); return }
+    if (value && value < minReturnDate) { toast.error("Return date can't be before your pickup date."); setReturnDate(minReturnDate); return }
     setReturnDate(value)
   }
   function handleReturnTimeChange(value: string) {
-    if (returnFloorTime && value && value < returnFloorTime) { toast.error("Return time can't be before your pickup."); setReturnTime(returnFloorTime); return }
+    if (value && !returnAvailableTimes.includes(value)) { toast.error("Your return must be after your pickup."); return }
     setReturnTime(value)
   }
-  const savings = returnFareFull != null && returnFare != null ? returnFareFull - returnFare : 0
+  return <div className="grid grid-cols-2 gap-4">
+    <Field label="Return date">
+      <Popover open={returnDateOpen} onOpenChange={setReturnDateOpen}>
+        <PopoverTrigger render={<Button variant="outline" className="w-full justify-start gap-2 font-normal" />}>
+          <CalendarIcon className="size-4 text-muted-foreground" />
+          {returnDate ? formatDate(returnDate) : "Select date"}
+        </PopoverTrigger>
+        <PopoverContent align="start">
+          <Calendar
+            mode="single"
+            required
+            selected={returnDate ? new Date(`${returnDate}T00:00:00`) : undefined}
+            onSelect={(date) => { if (!date) return; handleReturnDateChange(localDate(date)); setReturnDateOpen(false) }}
+            disabled={{ before: new Date(`${minReturnDate}T00:00:00`) }}
+          />
+        </PopoverContent>
+      </Popover>
+    </Field>
+    <Field label="Return time">
+      <TimePicker value={returnTime} onChange={handleReturnTimeChange} times={returnAvailableTimes} />
+    </Field>
+  </div>
+}
+function ReturnTripOption(props: any) {
+  const { pickup, dropoff, wantsReturn, setWantsReturn, returnDiscount, returnAddressSame, setReturnAddressSame, returnPickup, setReturnPickup, returnDropoff, setReturnDropoff, returnLegPrice, returnFields } = props
+  const returnFare: number | null = returnLegPrice ? returnLegPrice.total : null
+  const savings: number = returnLegPrice ? returnLegPrice.returnDiscountAmount : 0
 
   return <div className={cn("mt-6 rounded-2xl border-2 p-4 sm:p-5", wantsReturn ? "border-primary bg-primary/5" : "border-primary/40 bg-primary/5")}>
     <label className="flex cursor-pointer items-start gap-3">
@@ -734,30 +876,9 @@ function ReturnTripOption(props: any) {
         <Field label="Return pickup location"><DestinationPicker defaultValue={returnPickup?.address} placeholder="Start typing a pickup address" onSelect={setReturnPickup} onClear={() => setReturnPickup(null)} /></Field>
         <Field label="Return drop-off location"><DestinationPicker defaultValue={returnDropoff?.address} placeholder="Start typing a drop-off address" onSelect={setReturnDropoff} onClear={() => setReturnDropoff(null)} /></Field>
       </div>}
-      <div className="mt-4 grid grid-cols-2 gap-4">
-        <Field label="Return date">
-          <Popover open={returnDateOpen} onOpenChange={setReturnDateOpen}>
-            <PopoverTrigger render={<Button variant="outline" className="w-full justify-start gap-2 font-normal" />}>
-              <CalendarIcon className="size-4 text-muted-foreground" />
-              {returnDate ? formatDate(returnDate) : "Select date"}
-            </PopoverTrigger>
-            <PopoverContent align="start">
-              <Calendar
-                mode="single"
-                required
-                selected={returnDate ? new Date(`${returnDate}T00:00:00`) : undefined}
-                onSelect={(date) => { if (!date) return; handleReturnDateChange(localDate(date)); setReturnDateOpen(false) }}
-                disabled={{ before: new Date(`${minReturnDate}T00:00:00`) }}
-              />
-            </PopoverContent>
-          </Popover>
-        </Field>
-        <Field label="Return time">
-          <TimePicker value={returnTime} onChange={handleReturnTimeChange} times={returnAvailableTimes} />
-        </Field>
-      </div>
+      <div className="mt-4">{returnFields}</div>
       {returnFare != null && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-primary/10 px-3.5 py-2.5">
-        <span className="text-sm font-medium">Estimated return fare</span>
+        <span className="text-sm font-medium">Return leg fare</span>
         <span className="flex items-baseline gap-1.5">
           {savings > 0 && <span className="text-sm text-muted-foreground line-through">{formatCurrency(returnFare + savings)}</span>}
           <span className="text-lg font-semibold text-primary">{formatCurrency(returnFare)}</span>
@@ -767,19 +888,33 @@ function ReturnTripOption(props: any) {
     </div>}
   </div>
 }
-function ReviewStep(props: any) { return <div><Heading title="Review your trip" desc="Double-check the details below, then confirm your booking." /><div className="divide-y rounded-2xl border bg-card">{[["Route", `${props.pickup} → ${props.dropoff}`], ...(props.stops.length ? [["Stops", `${props.stops.map((s: PlaceSelection, i: number) => `${i + 1}. ${s.address}`).join(", ")}${props.stopsTotal > 0 ? ` (+${formatCurrency(props.stopsTotal)})` : ""}`]] : []), ["Vehicle", props.vehicle], ["Pickup", `${formatDate(props.pickupDate)} at ${props.pickupTime}`], ["Party", `${props.passengers} passenger${props.passengers === 1 ? "" : "s"}, ${props.bags} bag${props.bags === 1 ? "" : "s"}`], ["Add-ons", props.addOns.length ? props.addOns.map((addOn: BookingAddOn) => `${addOn.name} (${addOn.price === 0 ? "Free" : formatCurrency(addOn.price)})`).join(", ") : "None"], ["Passenger", props.customerName], ["Contact", `${props.email} · ${props.phone}`]].map(([label, value]) => <div key={label} className="flex justify-between gap-3 px-5 py-3.5 text-sm"><span className="text-muted-foreground">{label}</span><span className="text-right font-medium">{value}</span></div>)}</div>
-  {props.wantsReturn && <div className="mt-6 rounded-2xl border border-primary/30 bg-primary/5 p-4">
-    <div className="flex items-center justify-between gap-3">
-      <span className="flex items-center gap-1.5 text-sm font-semibold"><Repeat className="size-4 text-primary" />Return trip</span>
-      {props.returnDiscount.active && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{props.returnDiscount.discountPercent}% off</span>}
-    </div>
-    <div className="mt-2 space-y-1 text-sm text-muted-foreground">
-      <p>{props.returnPickupAddress} → {props.returnDropoffAddress}</p>
-      <p>{formatDate(props.returnDate)} at {props.returnTime}</p>
-    </div>
-    {props.returnFare != null && <p className="mt-2 text-sm font-medium">Estimated fare: {formatCurrency(props.returnFare)}</p>}
-  </div>}
-  <div className="mt-6"><p className="mb-2 text-sm font-medium">How would you like to pay?</p><PaymentMethodPicker value={props.paymentMethod} onChange={props.setPaymentMethod} /><p className="mt-2 text-xs text-muted-foreground">{props.wantsReturn ? "Applies to both your outbound and return trip." : ""}</p></div></div> }
+function ReviewStep(props: any) {
+  const journey: JourneyPrice | null = props.journey
+  const rows = [
+    [props.wantsReturn ? "Outbound" : "Route", `${props.pickup} → ${props.dropoff}`],
+    ...(props.stops.length ? [["Stops", `${props.stops.map((s: PlaceSelection, i: number) => `${i + 1}. ${s.address}`).join(", ")}${journey && journey.outbound.stopsTotal > 0 ? ` (+${formatCurrency(journey.outbound.stopsTotal)})` : ""}`]] : []),
+    ["Pickup", `${formatDate(props.pickupDate)} at ${props.pickupTime}`],
+    ...(props.wantsReturn ? [["Return", `${props.returnPickupAddress} → ${props.returnDropoffAddress}`], ["Return pickup", `${formatDate(props.returnDate)} at ${props.returnTime}`]] : []),
+    ["Vehicle", props.vehicle],
+    ["Party", `${props.passengers} passenger${props.passengers === 1 ? "" : "s"}, ${props.bags} bag${props.bags === 1 ? "" : "s"}`],
+    ["Add-ons", props.addOns.length ? props.addOns.map((addOn: BookingAddOn) => `${addOn.name} (${addOn.price === 0 ? "Free" : formatCurrency(addOn.price)})`).join(", ") : "None"],
+    ["Passenger", props.customerName],
+    ["Contact", `${props.email} · ${props.phone}`],
+  ]
+  return <div><Heading title="Review your trip" desc="Double-check the details below, then confirm your booking." /><div className="divide-y rounded-2xl border bg-card">{rows.map(([label, value]) => <div key={label} className="flex justify-between gap-3 px-5 py-3.5 text-sm"><span className="shrink-0 text-muted-foreground">{label}</span><span className="text-right font-medium">{value}</span></div>)}</div>
+  {/* The price breakdown — the same figures the vehicle cards and summary showed, and what's charged. */}
+  <div className={cn("mt-6 rounded-2xl border p-4", props.wantsReturn ? "border-primary/30 bg-primary/5" : "bg-card")}>
+    {journey ? <div className="space-y-2 text-sm">
+      {props.wantsReturn && journey.returnLeg ? <>
+        <div className="flex justify-between gap-3"><span className="text-muted-foreground">Outbound · {formatDate(props.pickupDate)} {props.pickupTime}</span><span className="font-medium">{formatCurrency(journey.outbound.total)}</span></div>
+        <div className="flex justify-between gap-3"><span className="flex flex-wrap items-center gap-1.5 text-muted-foreground"><Repeat className="size-3.5 text-primary" />Return · {formatDate(props.returnDate)} {props.returnTime}{props.returnDiscount.active && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{props.returnDiscount.discountPercent}% off</span>}</span><span className="font-medium">{formatCurrency(journey.returnLeg.total)}</span></div>
+      </> : null}
+      {props.appliedPromo && journey.outbound.discountAmount > 0 && <p className="text-xs text-muted-foreground">Includes promo {props.appliedPromo.code} (−{formatCurrency(journey.outbound.discountAmount)}{props.wantsReturn ? " on the outbound" : ""})</p>}
+      <div className={cn("flex items-end justify-between gap-3", props.wantsReturn && "border-t border-primary/20 pt-3")}><span className="font-semibold">{props.wantsReturn ? "Return total" : "Total"}</span><span className="text-xl font-semibold">{formatCurrency(journey.total)}</span></div>
+    </div> : <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Calculating your fare…</p>}
+  </div>
+  <div className="mt-6"><p className="mb-2 text-sm font-medium">How would you like to pay?</p><PaymentMethodPicker value={props.paymentMethod} onChange={props.setPaymentMethod} /><p className="mt-2 text-xs text-muted-foreground">{props.wantsReturn ? "Applies to both your outbound and return trip." : ""}</p></div></div>
+}
 export function PaymentMethodPicker({ value, onChange }: { value: PaymentMethod; onChange: (value: PaymentMethod) => void }) {
   const options: { id: PaymentMethod; icon: typeof CreditCard; title: string; desc: string }[] = [
     { id: "card", icon: CreditCard, title: "Pay securely", desc: "Redirected to Stripe's secure checkout after you confirm." },
@@ -787,12 +922,21 @@ export function PaymentMethodPicker({ value, onChange }: { value: PaymentMethod;
   ]
   return <div className="grid gap-3 sm:grid-cols-2">{options.map((option) => { const selected = option.id === value; return <button key={option.id} type="button" onClick={() => onChange(option.id)} className={cn("flex items-start gap-3 rounded-2xl border p-4 text-left", selected ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border bg-card")}><span className={cn("flex size-9 shrink-0 items-center justify-center rounded-full", selected ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground")}><option.icon className="size-4" /></span><span><span className="block text-sm font-semibold">{option.title}</span><span className="mt-0.5 block text-xs text-muted-foreground">{option.desc}</span></span></button> })}</div>
 }
-function Summary({ showMap, pickup, dropoff, stops, stopsTotal, congestionCharge, quote, vehicleFare, addOnsTotal, vehicle, pickupDate, pickupTime, promotion, promoInput, setPromoInput, appliedPromo, promoPending, onApplyPromo, onRemovePromo, wantsReturn, returnDate, returnTime, returnFare, returnDiscount, paymentMethod, distanceMiles, durationMinutes, distanceLoading }: { showMap: boolean; pickup: PlaceSelection | null; dropoff: PlaceSelection | null; stops: PlaceSelection[]; stopsTotal: number; congestionCharge: number; quote: ReturnType<typeof computeFare> | null; vehicleFare: number | null; addOnsTotal: number; vehicle?: VehicleClass; pickupDate: string; pickupTime: string; promotion: SitePromotion; promoInput: string; setPromoInput: (value: string) => void; appliedPromo: AppliedPromo | null; promoPending: boolean; onApplyPromo: () => void; onRemovePromo: () => void; wantsReturn: boolean; returnDate: string; returnTime: string; returnFare: number | null; returnDiscount: ReturnTripDiscount; paymentMethod: PaymentMethod; distanceMiles: number | null; durationMinutes: number | null; distanceLoading: boolean }) {
+function Summary({ showMap, pickup, dropoff, stops, journey, journeyBeforeOffers, priceLoading, vehicle, pickupDate, pickupTime, promotion, promoInput, setPromoInput, appliedPromo, promoPending, onApplyPromo, onRemovePromo, wantsReturn, returnDate, returnTime, returnDiscount, paymentMethod, distanceMiles, durationMinutes, distanceLoading }: { showMap: boolean; pickup: PlaceSelection | null; dropoff: PlaceSelection | null; stops: PlaceSelection[]; journey: JourneyPrice | null; journeyBeforeOffers: JourneyPrice | null; priceLoading: boolean; vehicle?: VehicleClass; pickupDate: string; pickupTime: string; promotion: SitePromotion; promoInput: string; setPromoInput: (value: string) => void; appliedPromo: AppliedPromo | null; promoPending: boolean; onApplyPromo: () => void; onRemovePromo: () => void; wantsReturn: boolean; returnDate: string; returnTime: string; returnDiscount: ReturnTripDiscount; paymentMethod: PaymentMethod; distanceMiles: number | null; durationMinutes: number | null; distanceLoading: boolean }) {
   const routeBadge = distanceMiles != null ? `${formatMiles(distanceMiles)}${durationMinutes != null ? ` · ~${formatDuration(durationMinutes)}` : ""}` : undefined
-  const subtotal = vehicleFare != null ? vehicleFare + addOnsTotal + stopsTotal + congestionCharge : null
-  const discountAmount = subtotal != null && appliedPromo ? computeDiscount(subtotal, appliedPromo) : 0
-  const total = subtotal != null ? subtotal - discountAmount : null
-  const combinedTotal = wantsReturn && total != null && returnFare != null ? total + returnFare : null
-  return <aside className="h-fit min-w-0 space-y-4 lg:sticky lg:top-24">{showMap && pickup && dropoff && <TripMap originLat={pickup.lat} originLng={pickup.lng} originLabel={pickup.address} originTime={pickupTime || undefined} destLat={dropoff.lat} destLng={dropoff.lng} destLabel={dropoff.address} waypoints={stops.filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lng))} routeBadge={routeBadge} /> }<div className="rounded-2xl border border-border/70 bg-card p-5"><h3 className="font-semibold">Trip summary</h3><div className="mt-4 space-y-3 text-sm"><Line label="Pickup" value={pickup?.address || "—"} />{stops.filter((s) => s.address).map((stop, i) => <Line key={i} label={`Stop ${i + 1}`} value={stop.address} />)}<Line label="Drop-off" value={dropoff?.address || "—"} /><Line label="When" value={pickupDate ? `${formatDate(pickupDate)} · ${pickupTime}` : "—"} /><Line label="Distance" value={distanceMiles != null ? formatMiles(distanceMiles) : distanceLoading ? "Calculating…" : "—"} /><Line label="Vehicle" value={vehicle?.name || "—"} />{quote && promotion.active && vehicleFare != null && vehicleFare !== quote.fare && <div className="flex items-start justify-between gap-3"><span className="text-muted-foreground">Fare</span><span className="text-right font-medium"><span className="mr-1.5 text-muted-foreground line-through">{formatCurrency(quote.fare + congestionCharge)}</span><span className="text-primary">{formatCurrency(vehicleFare + congestionCharge)}</span></span></div>}{stopsTotal > 0 && <Line label={`Stops (${stops.length} × ${formatCurrency(stopsTotal / stops.length)})`} value={formatCurrency(stopsTotal)} />}{/* congestionCharge stays folded into subtotal/total below — just not broken out as its own line */}{addOnsTotal > 0 && <Line label="Add-ons" value={formatCurrency(addOnsTotal)} />}{appliedPromo && discountAmount > 0 && <Line label={`Promo (${appliedPromo.code})`} value={`-${formatCurrency(discountAmount)}`} />}</div>{quote && <div className="mt-4 border-t pt-4">{appliedPromo ? <div className="flex items-center justify-between gap-2"><span className="font-mono text-sm font-medium">{appliedPromo.code}</span><Button size="sm" variant="ghost" onClick={onRemovePromo}>Remove</Button></div> : <div className="flex gap-2"><Input data-promo-input="" value={promoInput} onChange={(e) => setPromoInput(e.target.value.toUpperCase())} placeholder="Promo code" className="flex-1" /><Button size="sm" variant="outline" disabled={promoPending || !promoInput.trim()} onClick={onApplyPromo}>{promoPending ? <Loader2 className="size-4 animate-spin" /> : "Apply"}</Button></div>}</div>}<div className="mt-5 border-t pt-4"><div className="flex items-end justify-between"><span className="text-sm text-muted-foreground">{wantsReturn ? "Outbound fare" : "Total fare"}</span><span className="text-2xl font-semibold">{total != null ? formatCurrency(total) : "—"}</span></div>{promotion.active && <p className="mt-1 text-right text-xs text-primary">Includes {promotion.discountPercent}% site-wide discount</p>}</div>{wantsReturn && <div className="mt-4 border-t pt-4"><div className="flex items-end justify-between"><span className="text-sm text-muted-foreground">Return fare{returnDate && returnTime ? ` · ${formatDate(returnDate)} ${returnTime}` : ""}</span><span className="text-lg font-semibold">{returnFare != null ? formatCurrency(returnFare) : "—"}</span></div>{returnDiscount.active && <p className="mt-1 text-right text-xs text-primary">Includes {returnDiscount.discountPercent}% return-trip discount</p>}<div className="mt-3 flex items-end justify-between border-t pt-3"><span className="text-sm font-medium">Combined total</span><span className="text-xl font-semibold">{combinedTotal != null ? formatCurrency(combinedTotal) : "—"}</span></div><p className="mt-1 text-xs text-muted-foreground">{paymentMethod === "cash" ? "Booked as two separate trips, each paid in cash to your driver." : "Booked as two separate trips, charged together in one secure payment."}</p></div>}</div></aside>
+  const outbound = journey?.outbound
+  const returnLeg = journey?.returnLeg
+  // Vehicle fare with the congestion charge folded in (it isn't broken out as its own line).
+  const fare = outbound ? outbound.vehicleFare + outbound.congestionCharge : null
+  const fareBefore = journeyBeforeOffers ? journeyBeforeOffers.outbound.vehicleFare + journeyBeforeOffers.outbound.congestionCharge : null
+  const offers = [promotion.active && `${promotion.discountPercent}% site-wide discount`, wantsReturn && returnDiscount.active && `${returnDiscount.discountPercent}% return-trip discount`].filter(Boolean).join(" and ")
+  return <aside className="h-fit min-w-0 space-y-4 lg:sticky lg:top-24">{showMap && pickup && dropoff && <TripMap originLat={pickup.lat} originLng={pickup.lng} originLabel={pickup.address} originTime={pickupTime || undefined} destLat={dropoff.lat} destLng={dropoff.lng} destLabel={dropoff.address} waypoints={stops.filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lng))} routeBadge={routeBadge} /> }<div className="rounded-2xl border border-border/70 bg-card p-5"><h3 className="font-semibold">Trip summary</h3><div className="mt-4 space-y-3 text-sm"><Line label="Pickup" value={pickup?.address || "—"} />{stops.filter((s) => s.address).map((stop, i) => <Line key={i} label={`Stop ${i + 1}`} value={stop.address} />)}<Line label="Drop-off" value={dropoff?.address || "—"} /><Line label="When" value={pickupDate ? `${formatDate(pickupDate)} · ${pickupTime}` : "—"} />{wantsReturn && <Line label="Return" value={returnDate && returnTime ? `${formatDate(returnDate)} · ${returnTime}` : "—"} />}<Line label="Distance" value={distanceMiles != null ? formatMiles(distanceMiles) : distanceLoading ? "Calculating…" : "—"} /><Line label="Vehicle" value={vehicle?.name || "—"} />
+    {fare != null && <div className="flex items-start justify-between gap-3"><span className="text-muted-foreground">{wantsReturn ? "Outbound fare" : "Fare"}</span><span className="text-right font-medium">{fareBefore != null && fareBefore > fare && <span className="mr-1.5 text-muted-foreground line-through">{formatCurrency(fareBefore)}</span>}<span className={cn(fareBefore != null && fareBefore > fare && "text-primary")}>{formatCurrency(fare)}</span></span></div>}
+    {outbound && outbound.stopsTotal > 0 && <Line label={`Stops (${stops.length} × ${formatCurrency(outbound.stopsTotal / stops.length)})`} value={formatCurrency(outbound.stopsTotal)} />}
+    {outbound && outbound.addOnsTotal > 0 && <Line label="Add-ons" value={formatCurrency(outbound.addOnsTotal)} />}
+    {appliedPromo && outbound && outbound.discountAmount > 0 && <Line label={`Promo (${appliedPromo.code})`} value={`-${formatCurrency(outbound.discountAmount)}`} />}
+    {returnLeg && <div className="flex items-start justify-between gap-3"><span className="text-muted-foreground">Return fare</span><span className="text-right font-medium">{journeyBeforeOffers?.returnLeg && journeyBeforeOffers.returnLeg.total > returnLeg.total && <span className="mr-1.5 text-muted-foreground line-through">{formatCurrency(journeyBeforeOffers.returnLeg.total)}</span>}<span className={cn(journeyBeforeOffers?.returnLeg && journeyBeforeOffers.returnLeg.total > returnLeg.total && "text-primary")}>{formatCurrency(returnLeg.total)}</span></span></div>}
+  </div>{journey && <div className="mt-4 border-t pt-4">{appliedPromo ? <div className="flex items-center justify-between gap-2"><span className="font-mono text-sm font-medium">{appliedPromo.code}</span><Button size="sm" variant="ghost" onClick={onRemovePromo}>Remove</Button></div> : <div className="flex gap-2"><Input data-promo-input="" value={promoInput} onChange={(e) => setPromoInput(e.target.value.toUpperCase())} placeholder="Promo code" className="flex-1" /><Button size="sm" variant="outline" disabled={promoPending || !promoInput.trim()} onClick={onApplyPromo}>{promoPending ? <Loader2 className="size-4 animate-spin" /> : "Apply"}</Button></div>}</div>}
+  <div className="mt-5 border-t pt-4"><div className="flex items-end justify-between"><span className="text-sm text-muted-foreground">{wantsReturn ? "Return total" : "Total fare"}</span><span className="text-2xl font-semibold">{journey ? formatCurrency(journey.total) : vehicle && priceLoading ? <Loader2 className="size-5 animate-spin text-muted-foreground" /> : "—"}</span></div>{journey && offers && <p className="mt-1 text-right text-xs text-primary">Includes {offers}</p>}{wantsReturn && <p className="mt-1 text-xs text-muted-foreground">{paymentMethod === "cash" ? "Booked as two separate trips, each paid in cash to your driver." : "Booked as two separate trips, charged together in one secure payment."}</p>}</div></div></aside>
 }
 function Line({ label, value }: { label: string; value: string }) { return <div className="flex items-start justify-between gap-3"><span className="text-muted-foreground">{label}</span><span className="text-right font-medium">{value}</span></div> }

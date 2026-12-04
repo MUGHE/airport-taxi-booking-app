@@ -3,6 +3,7 @@ import { BadgePercent, Star } from "lucide-react"
 import { FareEstimator } from "@/components/fare-estimator"
 import { getBookingAddOns, getSitePromotion, getStopPricing } from "@/lib/actions"
 import { getGoogleRating } from "@/lib/google-rating"
+import { promotionLabel } from "@/lib/pricing"
 
 export async function Hero() {
   const [promotion, stopPricing, googleRating, addOns] = await Promise.all([getSitePromotion(), getStopPricing(), getGoogleRating(), getBookingAddOns()])
@@ -41,7 +42,7 @@ export async function Hero() {
           <div className="landing-hero-proof">
             <div className="landing-quote-reassurance">
               {promotion.active && (
-                <p className="landing-quote-offer"><BadgePercent aria-hidden="true" />{promotion.discountPercent}% off every booking, applied at checkout</p>
+                <p className="landing-quote-offer"><BadgePercent aria-hidden="true" />{promotionLabel(promotion.discountPercent)}, applied at checkout</p>
               )}
               <p className="landing-quote-notes">
                 <span>No account needed</span>

@@ -1,5 +1,6 @@
 import { BadgePercent } from "lucide-react"
 import { getSitePromotion } from "@/lib/actions"
+import { promotionLabel } from "@/lib/pricing"
 
 const DEFAULT_NOTES = ["No account needed", "No surge pricing", "Free flight tracking"]
 
@@ -13,7 +14,7 @@ export async function HeroOfferBox({ notes = DEFAULT_NOTES, className }: { notes
   const offer = promotion?.active && promotion.discountPercent > 0 ? promotion.discountPercent : null
   return (
     <div className={className ? `landing-quote-reassurance hero-offer-box ${className}` : "landing-quote-reassurance hero-offer-box"}>
-      {offer != null && <p className="landing-quote-offer"><BadgePercent aria-hidden="true" />{offer}% off every booking, applied at checkout</p>}
+      {offer != null && <p className="landing-quote-offer"><BadgePercent aria-hidden="true" />{promotionLabel(offer)}, applied at checkout</p>}
       <p className="landing-quote-notes">{notes.map((note) => <span key={note}>{note}</span>)}</p>
     </div>
   )

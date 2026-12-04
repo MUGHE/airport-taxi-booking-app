@@ -71,7 +71,9 @@ import { isAdminRole, type AdminRole } from "./admin-roles"
 import type { AdminUser, Booking, Customer, BookingAddOn, BookingStatus, CongestionZone, Destination, NewBookingInput, PaymentMethod, PromoCode, PromoDiscountType, ReturnTripDiscount, SitePromotion, StopPricing, VehicleClass } from "./types"
 import { getStripeClient } from "./stripe"
 import { calculateDrivingRoute } from "./google-distance"
-import { applyPromotion, computeDiscount, computeFare, congestionChargeFor, maxBags, maxPassengers, MIN_DISTANCE_MILES, referralCommission } from "./fleet"
+import { computeDiscount, computeFare, congestionChargeFor, maxBags, maxPassengers, MIN_DISTANCE_MILES, referralCommission } from "./fleet"
+import { priceLeg } from "./pricing"
+import { isReturnAfterPickup } from "./datetime"
 import { getGoogleReviewUrl, REVIEW_PUBLISH_THRESHOLD } from "./company"
 import {
   sendBookingNotificationEmails,
@@ -820,31 +822,35 @@ async function buildAndSaveBooking(
 
   const quote = computeFare(vehicle, route.distanceMiles, route.durationMinutes)
   const promotion = await getStoredSitePromotion()
-  let vehicleFare = promotion.active ? applyPromotion(quote.fare, promotion.discountPercent) : quote.fare
-  // The return-trip discount (if any) stacks on top of the site-wide promotion — same
-  // rule promo codes already follow below.
-  if (options.extraDiscountPercent) vehicleFare = applyPromotion(vehicleFare, options.extraDiscountPercent)
   const availableAddOns = await listActiveAddOns()
   const selectedIds = new Set(input.addOnIds)
   const addOns = availableAddOns.filter((addOn) => selectedIds.has(addOn.id))
   const addOnsTotal = addOns.reduce((total, addOn) => total + addOn.price, 0)
   // Never trust a client-supplied per-stop price — always the current admin-set rate.
   const stopPricing = await getStoredStopPricing()
-  const stopsTotal = stops.length * stopPricing.pricePerStop
   // Flat pass-through cost, so it sits outside every discount, like stops and add-ons.
   const congestionCharge = congestionChargeFor([{ lat: input.pickupLat!, lng: input.pickupLng! }, { lat: input.dropoffLat!, lng: input.dropoffLng! }, ...stops], await listStoredCongestionZones())
-  const subtotal = vehicleFare + addOnsTotal + stopsTotal + congestionCharge
 
   // Never trust a client-supplied discount amount — re-look-up the code and recompute
   // server-side, since it may have been disabled or changed since the customer applied it.
-  let discountAmount = 0
-  let promoCode: string | undefined
+  let promo: PromoCode | null = null
   if (input.promoCode?.trim()) {
-    const promo = await findActivePromoCode(input.promoCode)
+    promo = await findActivePromoCode(input.promoCode)
     if (!promo) return { ok: false, error: "This promo code is no longer valid. Remove it to continue." }
-    discountAmount = computeDiscount(subtotal, promo)
-    promoCode = promo.code
   }
+  // Shared with the booking flow (lib/pricing.ts), so the fare shown is the fare charged. The
+  // return-trip discount (if any) stacks on top of the site-wide promotion.
+  const price = priceLeg({
+    baseFare: quote.fare,
+    promotionPercent: promotion.active ? promotion.discountPercent : 0,
+    returnDiscountPercent: options.extraDiscountPercent,
+    addOnsTotal,
+    stopsTotal: stops.length * stopPricing.pricePerStop,
+    congestionCharge,
+    promo,
+  })
+  const { stopsTotal, discountAmount } = price
+  const promoCode = promo?.code
 
   const booking: Booking = {
     ...input,
@@ -854,7 +860,7 @@ async function buildAndSaveBooking(
     // to the driver at the end of the journey instead.
     status: input.paymentMethod === "cash" ? "confirmed" : "pending",
     paymentStatus: "unpaid",
-    fare: Math.max(0, subtotal - discountAmount),
+    fare: price.total,
     distanceMiles: quote.distanceMiles,
     addOns,
     addOnsTotal,
@@ -909,6 +915,9 @@ export async function createReturnBooking(
   // reference from grafting an unrelated (discounted) booking onto that customer's record.
   if (outbound.email.trim().toLowerCase() !== input.email?.trim().toLowerCase()) {
     return { ok: false, error: "Outbound booking not found." }
+  }
+  if (!isReturnAfterPickup(outbound.pickupDate, outbound.pickupTime, input.pickupDate, input.pickupTime)) {
+    return { ok: false, error: "Your return pickup must be after your outbound pickup." }
   }
 
   const discount = await getStoredReturnTripDiscount()

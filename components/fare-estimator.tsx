@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { TimePicker } from "@/components/ui/time-picker"
 import { formatCurrency } from "@/lib/fleet"
-import { formatDate, localDate, minPickupTimeToday, TIME_SLOTS } from "@/lib/datetime"
+import { formatDate, localDate, minPickupTimeToday, returnTimeSlots, TIME_SLOTS } from "@/lib/datetime"
 import type { BookingAddOn, StopPricing } from "@/lib/types"
 import { JourneyAddOns } from "@/components/booking/journey-add-ons"
 import { QuotePartyFields, bootItems, luggageSummary, luggageTotal, type LuggageCounts } from "@/components/quote-party-fields"
@@ -71,8 +71,7 @@ export function FareEstimator({
   const availableTimes = isToday ? TIME_SLOTS.filter((t) => t >= minTimeToday) : TIME_SLOTS
   // The return can't be before the outbound pickup, nor in the past.
   const minReturnDate = pickupDate && pickupDate > today ? pickupDate : today
-  const returnTimes = TIME_SLOTS.filter((t) =>
-    (returnDate !== today || t >= minTimeToday) && (returnDate !== pickupDate || !pickupTime || t > pickupTime))
+  const returnTimes = returnTimeSlots(pickupDate, pickupTime, returnDate, today)
   const hasInput = Boolean(returnTrip || pickup || (dropoff && !defaultDropoff) || stops.length || pickupDate || pickupTime || selectedAddOnIds.length || passengers !== 1 || luggageTotal(luggage))
 
   // Read after mount, not in the useState initialisers: sessionStorage doesn't exist on the
@@ -90,6 +89,9 @@ export function FareEstimator({
     setStops(draft.stops)
     setPickupDate(draft.pickupDate)
     setPickupTime(draft.pickupTime)
+    setReturnTrip(Boolean(draft.returnTrip))
+    setReturnDate(draft.returnDate ?? "")
+    setReturnTime(draft.returnTime ?? "")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persist])
 
@@ -166,7 +168,7 @@ export function FareEstimator({
       ...(luggageTotal(luggage) > 0 ? { bags: String(bootItems(luggage)), notes: `Luggage: ${luggageSummary(luggage)}` } : {}),
       ...extraParams,
     })
-    if (persist) saveQuoteDraft({ pickup, dropoff, stops: validStops, pickupDate, pickupTime })
+    if (persist) saveQuoteDraft({ pickup, dropoff, stops: validStops, pickupDate, pickupTime, returnTrip, returnDate, returnTime })
     onContinue?.()
     router.push(`/book?${params.toString()}`)
   }
